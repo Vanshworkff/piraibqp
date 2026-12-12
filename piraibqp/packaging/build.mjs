@@ -10,6 +10,8 @@
 //
 //   node packaging/build.mjs            all targets (the Windows installer needs NSIS: brew install makensis)
 //   node packaging/build.mjs mac linux  only some
+//   node packaging/build.mjs app        only the update archive (+ SHA256SUMS.txt): enough for a release
+//                                       that existing installs update to; installers can be rebuilt later
 //
 // Runs on macOS (pkgbuild/productbuild are macOS tools). Outputs go to packaging/dist/.
 import { execFileSync } from "node:child_process";
@@ -149,15 +151,18 @@ GOOD TO KNOW
   - Other commands: piraibqp refresh | cache [clear] | where | update | --help
 ${os === "mac" ? `
 UNINSTALL
-  Delete this folder and /usr/local/bin/piraibqp. Saved data lives in
-  ~/Library/Application Support/piraibqp (unless this folder is writable, then ./app/data).
+  In Terminal:  piraibqp uninstall   (or Settings > Uninstall piraibqp)
+  It removes this folder, /usr/local/bin/piraibqp and the saved data (./data, or
+  ~/Library/Application Support/piraibqp). Your practice papers are kept.
 ` : os === "windows" ? `
 UNINSTALL
-  Settings > Apps > piraibqp > Uninstall (or run Uninstall.exe in this folder).
+  Windows Settings > Apps > piraibqp > Uninstall, Uninstall.exe in this folder, or
+  piraibqp's own Settings > Uninstall piraibqp. Your practice papers are kept.
 ` : `
 UNINSTALL
-  .deb: sudo apt remove piraibqp     .tar.gz: delete this folder.
-  Saved data lives in ~/.local/share/piraibqp.
+  piraibqp uninstall   (or Settings > Uninstall piraibqp): removes the saved data
+  (./data or ~/.local/share/piraibqp) and, for the .tar.gz, this folder.
+  For the .deb, then run:  sudo apt remove piraibqp
 `}
 More: ${REPO}
 License: AGPL-3.0-or-later (piraibqp, MuPDF). Node.js runtime: see runtime/LICENSE.

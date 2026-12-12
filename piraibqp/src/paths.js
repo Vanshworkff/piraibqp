@@ -21,7 +21,7 @@ function writable(dir) {
   }
 }
 
-function osDataDir() {
+export function osDataDir() {
   const home = os.homedir();
   if (process.platform === "darwin") return path.join(home, "Library", "Application Support", "piraibqp");
   if (process.platform === "win32") return path.join(process.env.APPDATA || path.join(home, "AppData", "Roaming"), "piraibqp");

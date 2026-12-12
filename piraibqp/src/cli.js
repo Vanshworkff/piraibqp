@@ -178,11 +178,9 @@ async function offerUpdate({ force = false } = {}) {
 }
 
 /** 0.4 and older used a downloaded headless Chrome; it is no longer needed. */
-function removeOldBrowser() {
-  const home = os.homedir();
-  const dir = process.env.PIRAIBQP_BROWSER_DIR || (process.platform === "darwin" ? path.join(home, "Library", "Caches", "piraibqp")
-    : process.platform === "win32" ? path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "piraibqp", "Cache")
-    : path.join(process.env.XDG_CACHE_HOME || path.join(home, ".cache"), "piraibqp"));
+async function removeOldBrowser() {
+  const { oldBrowserDir } = await import("./uninstall.js");
+  const dir = oldBrowserDir();
   try {
     fs.rmSync(path.join(dir, "chrome-headless-shell"), { recursive: true, force: true });
     fs.rmdirSync(dir); // only if now empty
@@ -192,7 +190,7 @@ function removeOldBrowser() {
 async function main_menu() {
   console.log();
   p.intro(`${bold(" piraibqp ")} ${dim(`v${VERSION}`)}`);
-  removeOldBrowser();
+  await removeOldBrowser();
   if (await offerUpdate()) return;
   p.log.message(`Hello! Build a practice paper from real IB past-paper questions, or add writing space to your own PDFs.\n${dim("↑↓ move · enter confirm · ? settings · ctrl+c quit")}`);
   for (;;) {
@@ -237,6 +235,7 @@ async function settingsMenu() {
         { value: "answerKey", label: "Answer key", hint: key[cfg.answerKey] },
         { value: "checkUpdates", label: "Check for updates", hint: cfg.checkUpdates ? "on · once a day" : "off" },
         { value: "clear", label: "Clear cache", hint: `${c.files} PDFs, ${c.mb.toFixed(0)} MB, and saved topic lists` },
+        { value: "uninstall", label: "Uninstall piraibqp", hint: "asks first; your papers are kept" },
         { value: "back", label: "Back" },
       ],
     });
@@ -244,6 +243,8 @@ async function settingsMenu() {
     if (pick === "outDir") {
       const v = await p.text({ message: "Save papers to", initialValue: tilde(cfg.outDir), validate: (x) => (x?.trim() ? undefined : "Give a folder") });
       if (!p.isCancel(v)) saveSettings({ outDir: untilde(v) });
+    } else if (pick === "uninstall") {
+      if (await uninstall()) process.exit(0);
     } else if (pick === "checkUpdates") {
       saveSettings({ checkUpdates: !cfg.checkUpdates });
     } else if (pick === "writingSpace") {
@@ -585,6 +586,23 @@ async function flow() {
   }
 }
 
+async function uninstall() {
+  const { plan, run } = await import("./uninstall.js");
+  const pl = plan();
+  console.log();
+  p.intro(`${bold(" piraibqp ")} ${dim("uninstall")}`);
+  const what = [...pl.remove.map((d) => `delete ${tilde(d)}`), ...pl.steps];
+  p.note(`${what.length ? what.map((w) => `• ${w}`).join("\n") : "Nothing saved on this computer."}\n\n${dim("Your practice papers are not touched.")}`, "This will");
+  const yes = await p.confirm({ message: "Uninstall piraibqp?", initialValue: false });
+  if (yes !== true) {
+    p.log.info("Nothing was changed.");
+    return false;
+  }
+  for (const line of run(pl)) p.log.info(line);
+  p.outro("piraibqp is uninstalled. Thanks for using it!");
+  return true;
+}
+
 function help() {
   console.log(`piraibqp ${VERSION}: build IB practice papers from real past-paper questions
 
@@ -593,6 +611,7 @@ function help() {
   piraibqp cache        show the PDF cache;  piraibqp cache clear  empties it
   piraibqp where        show where piraibqp keeps its index and cache
   piraibqp update       check GitHub for a newer version now
+  piraibqp uninstall    remove piraibqp and its saved data (your practice papers are kept)
   piraibqp --version
 
 Site: ${BASE}   (set PIRAIBQP_SITE to change)    Data: PIRAIBQP_HOME or the package's data folder`);
@@ -603,6 +622,7 @@ export async function main(argv) {
   if (cmd === "--version" || cmd === "-v") return console.log(VERSION);
   if (cmd === "--help" || cmd === "-h" || cmd === "help") return help();
   if (cmd === "where") return console.log(dataDir());
+  if (cmd === "uninstall") return void (await uninstall());
   if (cmd === "update") {
     if (!(await offerUpdate({ force: true }))) p.outro("");
     return;

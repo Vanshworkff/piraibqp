@@ -65,9 +65,10 @@ runtime:
 Each installs a `piraibqp` folder with a `README.txt` on how to use it. Maintainers build them on a Mac with
 `node packaging/build.mjs` (the Windows installer needs NSIS: `brew install makensis`); output goes to `packaging/dist/`.
 
-**Releasing**: bump the version, `npm publish`, run the build, then create a GitHub release tagged `v<version>` and
-upload everything in `packaging/dist/`, including `piraibqp-<version>-app.tar.gz` and `SHA256SUMS.txt` (installed
-copies update themselves from those two).
+**Releasing**: bump the version, `npm publish`, then create a GitHub release tagged `v<version>` with
+`piraibqp-<version>-app.tar.gz` and `SHA256SUMS.txt` attached: installed copies update themselves from those two.
+`node packaging/build.mjs app` builds just them in seconds; rebuild the full installers (plain `node packaging/build.mjs`)
+only now and then, for new users. Installed copies can only see releases if the repository is public.
 
 ## Use
 Type to filter, `↑↓` to move, `space` to select, `enter` to confirm, `?` (on the first menu) for settings,
@@ -118,7 +119,13 @@ Topic lists are read from each subject's guide. They work for the current **Biol
 Mathematics: analysis and approaches** guides; for other subjects the topic step is skipped and questions come from all
 topics. Scanned papers without a text layer cannot be cut into questions and are left out.
 
-Other commands: `piraibqp refresh` (re-read the site's subject list and guides), `piraibqp cache [clear]`, `piraibqp where`, `piraibqp update`.
+Other commands: `piraibqp refresh` (re-read the site's subject list and guides), `piraibqp cache [clear]`, `piraibqp where`, `piraibqp update`, `piraibqp uninstall`.
+
+### Uninstall
+`piraibqp uninstall` (or **Settings → Uninstall piraibqp**) asks first, then removes the saved data (settings, cache,
+topic lists) and the program: the npm package, the installer's folder (plus `/usr/local/bin/piraibqp` on macOS), or on
+Windows it starts the regular uninstaller. For the `.deb`, finish with `sudo apt remove piraibqp`. Your practice
+papers are never deleted.
 
 ## Troubleshooting
 - **"command not found"** after `npm i piraibqp`: install with `-g`, or use `npx piraibqp` (see Install).
