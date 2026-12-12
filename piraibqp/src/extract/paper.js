@@ -5,10 +5,10 @@ export const HEADER_Y = 58;
 export const FOOTER_Y = 780;
 export const START = /^\s*(\d{1,3})\s*\.(?:\s|$)/;
 export const SECTION = /^\s*(Section|Abschnitt|Sección|Partie)\s+[A-Z]\b/i;
-const MARKER = /^\(.*(continu|fortsetz|suite|continú)[\s\S]*\)\s*$/i;
+const MARKER = /^(\(.*(continu|fortsetz|suite|continú)[\s\S]*\)|Question \d+ continued\.?)\s*$/i;
 const BLANK = /(do not write|ne rien écrire|ne pas écrire|nicht beschriften|no escriba)/i;
 const MARKS = /\[(\d{1,2})\]/g;
-const MAXMARKS = /\[\s*Maximum marks:\s*(\d{1,3})\s*\]/i;
+const MAXMARKS = /\[\s*Maximum marks?:\s*(\d{1,3})\s*\]/i;
 const PART = /^\s*\(([a-z])\)(?:\s|$)/gm;
 const REFS = /^(Disclaimer|Haftungsausschluss|Descargo de responsabilidad|Exclusion de responsabilité|Avertissement)\b/i;
 const WORDS = /[A-Za-zÀ-ÿ]{3,}/;
@@ -21,19 +21,22 @@ export function isBlankPage(blocks) {
 const hasText = (blocks) => blocks.some((b) => b.img || WORDS.test(b.text.replace(/[\x00-\x1f�]/g, " ")));
 const isMarker = (b) => !b.img && MARKER.test(b.text) && b.text.length <= 90;
 
-export function findQuestions(pages) {
+/** fromPage: skip front matter (markschemes start with numbered examiner instructions). */
+export function findQuestions(pages, { fromPage = 0 } = {}) {
   const starts = []; // [page, y, label]
   const stops = []; // section headers / end of paper
   let expected = 1;
-  for (let p = 0; p < pages.n; p++) {
+  for (let p = fromPage; p < pages.n; p++) {
     const { blocks } = pages.get(p);
     if (isBlankPage(blocks)) continue;
     for (const b of [...blocks].sort((a, c) => a.y0 - c.y0)) {
       if (b.img || b.y0 < HEADER_Y || b.y0 >= FOOTER_Y) continue;
       const m = b.text.match(START);
-      if (m && b.x0 < 62 && Number(m[1]) === expected) {
-        starts.push([p, b.y0, String(expected)]);
-        expected++;
+      // the next number in sequence; allow one gap (a scanned copy can lose a number to OCR)
+      const n = m ? Number(m[1]) : 0;
+      if (m && b.x0 < 62 && (n === expected || (n === expected + 1 && starts.length))) {
+        starts.push([p, b.y0, String(n)]);
+        expected = n + 1;
       } else if (SECTION.test(b.text) && b.text.length < 60 && starts.length) stops.push([p, b.y0]);
     }
   }

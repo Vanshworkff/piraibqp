@@ -149,115 +149,78 @@ async function flow() {
       p.log.warn(`No topic list could be read from the ${subject.name} guide, so questions are not filtered by topic.`);
     }
 
-    // 4. years: latest syllabus first
+    // 4. how many marks, how long
+    const marks = Number(ask(await p.text({
+      message: "How many marks?",
+      placeholder: "e.g. 40",
+      initialValue: String(cfg.marks || 40),
+      validate: (v) => (/^\d+$/.test(v?.trim() || "") && Number(v) > 0 && Number(v) <= 400 ? undefined : "A whole number from 1 to 400"),
+    })).trim());
+    const minutes = Number(ask(await p.text({
+      message: `Duration in minutes  ${dim("(2 min per mark; type to change)")}`,
+      initialValue: String(marks * 2),
+      validate: (v) => (/^\d+$/.test(v?.trim() || "") && Number(v) > 0 ? undefined : "A whole number of minutes"),
+    })).trim());
+    const home = os.homedir();
+    const tilde = (d) => (d.startsWith(home) ? `~${d.slice(home.length)}` : d);
+    const outDir = path.resolve(ask(await p.text({
+      message: "Save to folder",
+      initialValue: tilde(cfg.outDir),
+      validate: (v) => (v?.trim() ? undefined : "Where should the PDF go?"),
+    })).trim().replace(/^~(?=$|[\\/])/, home));
+
+    // 5. find questions: newest sessions of the current syllabus first, fetching only until there are enough
     let papers = lib.papers(entries, level);
     if (!papers.length) throw new Error(`No English ${level.join("/")} papers are listed for ${subject.name}.`);
     const firstYear = syllabus?.year || 0;
+    const thisSyllabus = papers.filter((e) => sessionYear(e.session) >= firstYear);
+    if (thisSyllabus.length) papers = thisSyllabus;
     const sessions = [...new Set(papers.map((e) => e.session))].sort((a, b) => sessionKey(b) - sessionKey(a));
-    const latest = sessions.filter((s) => sessionYear(s) >= firstYear);
-    const count = (ss) => papers.filter((e) => ss.includes(e.session)).length;
-    const yearChoice = ask(await p.select({
-      message: "Which exam sessions?",
-      options: [
-        ...(firstYear && latest.length
-          ? [{ value: "latest", label: `Latest syllabus  ${dim(`(${shortSession(latest.at(-1))} onwards · ${count(latest)} papers)`)}` }]
-          : []),
-        { value: "all", label: `All years  ${dim(`(${sessions.length} sessions · ${papers.length} papers)`)}` },
-        { value: "pick", label: "Let me pick" },
-      ],
-    }));
-    let pickedSessions = yearChoice === "latest" ? latest : sessions;
-    if (yearChoice === "pick")
-      pickedSessions = ask(await p.multiselect({
-        message: "Sessions",
-        options: sessions.map((s) => ({ value: s, label: s, hint: `${count([s])} papers${sessionYear(s) < firstYear ? " · older syllabus" : ""}` })),
-        initialValues: latest.length ? latest : sessions.slice(0, 2),
-        maxItems: 14,
-        required: true,
-      }));
-    papers = papers.filter((e) => pickedSessions.includes(e.session));
-
-    // 5. which papers
-    const kinds = [...new Set(papers.map((e) => e.meta.paper || "?"))].sort();
-    if (kinds.length > 1) {
-      const which = ask(await p.multiselect({
-        message: "Papers",
-        options: kinds.map((k) => ({ value: k, label: `Paper ${k}`, hint: `${papers.filter((e) => (e.meta.paper || "?") === k).length} papers` })),
-        initialValues: kinds,
-        required: true,
-      }));
-      papers = papers.filter((e) => which.includes(e.meta.paper || "?"));
-    }
-
-    // 6. download what is missing (first time only), extract, tag
-    const missing = papers.flatMap((e) => [e, e.ms].filter(Boolean)).filter((e) => !lib.extracted(e.slug)).length;
-    if (missing) {
-      const bar = p.progress({ style: "heavy", max: missing, size: 28 });
-      current = bar;
-      bar.start(`Fetching ${missing} PDFs (first time only)`);
-      let last = 0;
-      const res = await lib.prepare(papers, (done, total, title) => {
-        bar.advance(done - last, title ? `Fetching ${done + 1}/${total}  ${dim(title)}` : "Done");
-        last = done;
+    const match = (list) => {
+      let qs = lib.questions(list, syllabus);
+      if (chosen) qs = qs.filter((q) => q.topics.some((t) => chosen.has(t)));
+      if (level.length > 1) {
+        const seen = new Set();
+        qs = qs.filter((q) => {
+          const k = q.text.replace(/\s+/g, " ").slice(0, 400);
+          if (seen.has(k)) return false;
+          seen.add(k);
+          return true;
+        });
+      }
+      return qs;
+    };
+    const want = Math.max(marks * 2, marks + 20); // enough to choose from and spread over topics
+    let used = [];
+    let qs = [];
+    const failed = [];
+    const bar = p.spinner();
+    current = bar;
+    bar.start("Finding questions");
+    for (const [i, ses] of sessions.entries()) {
+      const batch = papers.filter((e) => e.session === ses);
+      used = used.concat(batch);
+      const res = await lib.prepare(batch, (done, total, t) => {
+        if (t) bar.message(`Finding questions  ${dim(`${ses} · paper ${done + 1}/${total} · session ${i + 1}/${sessions.length}`)}`);
       });
-      bar.stop(`Fetched ${res.fetched} PDFs${res.failed.length ? `, ${res.failed.length} failed` : ""}`);
-      for (const f of res.failed.slice(0, 5)) p.log.warn(`${f.title}: ${f.error}`);
+      failed.push(...res.failed);
+      qs = match(used);
+      if (qs.reduce((n, q) => n + (q.marks || 1), 0) >= want) break;
     }
-    let qs = lib.questions(papers, syllabus);
-    if (chosen) qs = qs.filter((q) => q.topics.some((t) => chosen.has(t)));
-    if (level.length > 1) {
-      const seen = new Set();
-      qs = qs.filter((q) => {
-        const k = q.text.replace(/\s+/g, " ").slice(0, 400);
-        if (seen.has(k)) return false;
-        seen.add(k);
-        return true;
-      });
-    }
+    const found = qs.reduce((n, q) => n + (q.marks || 1), 0);
+    bar.stop(`Found ${qs.length} matching questions (${found} marks)`);
+    if (failed.length) p.log.warn(`${failed.length} PDF${failed.length > 1 ? "s" : ""} could not be read and were skipped (${failed[0].title}: ${failed[0].error})`);
     if (!qs.length) {
-      p.outro("No questions matched. Try more topics, more sessions or both levels.");
+      p.outro("No questions matched. Try more topics or both levels.");
       return;
     }
-    const totalMarks = qs.reduce((n, q) => n + (q.marks || 0), 0);
-
-    // 7. how many
-    const size = ask(await p.select({
-      message: `Found ${bold(qs.length)} questions ${dim(`(${totalMarks} marks)`)}. How long should the paper be?`,
-      options: [
-        ...[30, 60, 100].filter((m) => m < totalMarks * 0.9).map((m) => ({ value: m, label: `About ${m} marks` })),
-        { value: "all", label: `All ${qs.length} questions` },
-        { value: "custom", label: "Custom mark total" },
-      ],
-    }));
-    let picked = qs;
-    if (size === "custom") {
-      const n = Number(ask(await p.text({ message: "Total marks", placeholder: "e.g. 45", validate: (v) => (/^\d+$/.test(v || "") && Number(v) > 0 ? undefined : "A whole number, please") })));
-      picked = pickByMarks(qs, n);
-    } else if (size !== "all") picked = pickByMarks(qs, size);
+    if (found < marks) p.log.warn(`Only ${found} marks of questions match these topics, so the paper is shorter than ${marks}.`);
+    const picked = pickByMarks(qs, marks);
     const order = new Map((syllabus?.themes || []).flatMap((t) => t.subs).map((s, i) => [s.code, i]));
     // multiple choice first (like Paper 1A), then written questions; each in syllabus order
     const isMcq = (q) => q.answer[0]?.cell || (q.marks === 1 && /^1A?$/.test(q.paper.meta.paper || ""));
     picked.sort((a, b) => isMcq(b) - isMcq(a) || (order.get(a.topics[0]) ?? 999) - (order.get(b.topics[0]) ?? 999) || sessionKey(b.paper.session) - sessionKey(a.paper.session));
 
-    // 8. layout
-    const answerKey = ask(await p.select({
-      message: "Answer key",
-      initialValue: cfg.answerKey,
-      options: [
-        { value: "appended", label: "After the questions", hint: "one PDF" },
-        { value: "separate", label: "Separate PDF" },
-        { value: "none", label: "No answer key" },
-      ],
-    }));
-    const space = ask(await p.select({
-      message: "Extra writing space",
-      initialValue: cfg.space,
-      options: [
-        { value: "none", label: "None", hint: "use the answer lines in the original" },
-        { value: "per_mark", label: "Lines per mark" },
-        { value: "fixed", label: "A fixed block after each question" },
-      ],
-    }));
     // whole themes read better than long code lists: "Theme A, B2.1, C1.3"
     const topicParts = [];
     for (const th of syllabus?.themes || []) {
@@ -267,18 +230,9 @@ async function flow() {
       else topicParts.push(...got);
     }
     const topicNote = topicParts.length > 6 ? `${topicParts.slice(0, 5).join(", ")} +${topicParts.length - 5}` : topicParts.join(", ");
-    const title = ask(await p.text({
-      message: "Title",
-      initialValue: `${subject.name} ${level.join("+")}${topicNote ? ` · ${topicNote}` : ""}`,
-      validate: (v) => (v?.trim() ? undefined : "Give it a title"),
-    }));
-    const home = os.homedir();
-    const tilde = (d) => (d.startsWith(home) ? `~${d.slice(home.length)}` : d);
-    const outDir = path.resolve(ask(await p.text({
-      message: "Save to folder",
-      initialValue: tilde(cfg.outDir),
-      validate: (v) => (v?.trim() ? undefined : "Where should the PDF go?"),
-    })).trim().replace(/^~(?=$|[\\/])/, home));
+    const title = `${subject.name} ${level.join("+")}${topicNote ? ` · ${topicNote}` : ""}`;
+    const answerKey = cfg.answerKey;
+    const space = cfg.space;
 
     // 9. build
     const items = await step("Building the PDF", async (s) => {
@@ -296,11 +250,12 @@ async function flow() {
         });
       }
       s.message("Composing");
-      const outs = await build(list, { title: title.trim(), subtitle: chosen ? `Topics: ${topicParts.join(", ")}` : "", outDir, answerKey, space });
+      const total = list.reduce((n, i) => n + (i.marks || 0), 0);
+      const outs = await build(list, { title, subtitle: `${chosen ? `Topics: ${topicParts.join(", ")}  ·  ` : ""}${total} marks  ·  ${minutes} minutes`, outDir, answerKey, space });
       return { list, outs };
     }, ({ list }) => `Built ${list.length} questions · ${list.reduce((n, i) => n + (i.marks || 0), 0)} marks`);
     lib.trimCache();
-    saveSettings({ subject: subject.slug, answerKey, space, outDir });
+    saveSettings({ subject: subject.slug, marks, outDir });
     p.note(items.outs.map((f) => cyan(f)).join("\n"), "Saved");
     const open = ask(await p.confirm({ message: "Open it now?", initialValue: true }));
     if (open) openFile(items.outs[0]);
@@ -313,7 +268,7 @@ async function flow() {
 function help() {
   console.log(`piraibqp ${VERSION}: build IB practice papers from real past-paper questions
 
-  piraibqp              start (subject → level → topics → years → PDF)
+  piraibqp              start (subject → level → topics → marks → duration → PDF)
   piraibqp refresh      re-read the subject list and guides from the site
   piraibqp cache        show the PDF cache;  piraibqp cache clear  empties it
   piraibqp where        show where piraibqp keeps its index and cache
@@ -351,7 +306,8 @@ export async function main(argv) {
     return console.log(`${c.files} cached PDFs, ${c.mb.toFixed(1)} MB (cap ${settings().cacheMB} MB) in ${dataDir()}`);
   }
   if (cmd === "refresh") {
-    for (const f of ["subjects.json", "guides.json"]) fs.rmSync(path.join(dataDir(), "index", f), { force: true });
+    fs.rmSync(path.join(dataDir(), "index", "subjects.json"), { force: true });
+    fs.rmSync(path.join(dataDir(), "index", "guides"), { recursive: true, force: true });
     fs.rmSync(path.join(dataDir(), "index", "subjects"), { recursive: true, force: true });
     fs.rmSync(path.join(dataDir(), "index", "syllabus"), { recursive: true, force: true });
     return console.log("Index cleared; it is rebuilt from the site on the next run.");
@@ -369,7 +325,8 @@ export async function main(argv) {
   try {
     await flow();
   } catch (e) {
-    p.log.error(e instanceof SiteError ? e.message : String(e?.stack || e));
+    p.log.error(e instanceof SiteError || !process.env.DEBUG ? String(e?.message || e) : String(e?.stack || e));
+    if (!(e instanceof SiteError)) p.log.message(dim("Run with DEBUG=1 for details, or report it at https://github.com/hxous11/piraibqp/issues"));
     p.outro("Stopped.");
     process.exitCode = 1;
   }

@@ -10,7 +10,8 @@ import { PKG_DIR } from "./paths.js";
 export const BASE = (process.env.PIRAIBQP_SITE || "https://dl.ibdocs.re").replace(/\/$/, "");
 const VERSION = JSON.parse(fs.readFileSync(path.join(PKG_DIR, "package.json"), "utf8")).version;
 const UA = `piraibqp/${VERSION} (personal study tool)`;
-const DELAY_MS = 1200;
+const PACE_MS = 1200; // at least this long between page visits
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export class SiteError extends Error {}
 
@@ -42,14 +43,18 @@ export function sessionOf(raw) {
 }
 
 export class Site {
+  deaths = 0;
   /** onDownload(fraction) is called while the one-time headless Chrome download runs. */
   async open({ onDownload } = {}) {
+    this.onDownload = onDownload;
     const args = ["--no-first-run", "--no-default-browser-check"];
     const tried = [];
-    const candidates = [cachedShell(), ...systemBrowsers()].filter(Boolean);
+    // after the system browser has died twice, use piraibqp's own headless Chrome instead
+    const candidates = (this.shellOnly ? [cachedShell()] : [cachedShell(), ...systemBrowsers()]).filter(Boolean);
     for (const executablePath of candidates) {
       try {
-        this.browser = await puppeteer.launch({ executablePath, headless: true, args });
+        this.browser = await puppeteer.launch({ executablePath, headless: true, args, pipe: true });
+        this.exe = executablePath;
         return this;
       } catch (e) {
         tried.push(`${path.basename(executablePath)}: ${String(e.message).split("\n")[0]}`);
@@ -57,7 +62,8 @@ export class Site {
     }
     try {
       const executablePath = await downloadShell(onDownload);
-      this.browser = await puppeteer.launch({ executablePath, headless: true, args });
+      this.browser = await puppeteer.launch({ executablePath, headless: true, args, pipe: true });
+      this.exe = executablePath;
       return this;
     } catch (e) {
       tried.push(`headless Chrome download: ${String(e.message).split("\n")[0]}`);
@@ -67,24 +73,54 @@ export class Site {
 
   async close() {
     await this.browser?.close().catch(() => {});
+    this.browser = null;
   }
 
   async page() {
+    if (!this.browser?.connected) {
+      // the browser went away (crashed, was updated or closed): start a fresh one
+      await this.close();
+      await this.open({ onDownload: this.onDownload });
+    }
     const pg = await this.browser.newPage();
     await pg.setUserAgent(UA);
     return pg;
   }
 
-  async html(path) {
-    const pg = await this.page();
-    try {
-      await pg.goto(BASE + path, { waitUntil: "domcontentloaded", timeout: 60000 });
-      if ((await pg.title()).includes("Just a moment"))
-        throw new SiteError(`${BASE} is showing a verification page; piraibqp does not solve those. Set PIRAIBQP_SITE to a site that serves plain pages.`);
-      return await pg.content();
-    } finally {
-      await pg.close().catch(() => {});
+  /** Run one page visit with pacing and up to three tries (fresh browser if it died). */
+  async visit(fn) {
+    let last;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const wait = (this.lastVisit || 0) + PACE_MS - Date.now();
+      if (wait > 0) await sleep(wait);
+      this.lastVisit = Date.now();
+      try {
+        return await fn();
+      } catch (e) {
+        if (e instanceof SiteError) throw e;
+        last = e;
+        if (/closed|disconnected|detached|crash|Target/i.test(String(e.message)) || !this.browser?.connected) {
+          if (this.exe && this.exe !== cachedShell() && ++this.deaths >= 2) this.shellOnly = true;
+          await this.close();
+        }
+        await sleep(1500 * (attempt + 1));
+      }
     }
+    throw new Error(`Could not load a page from ${BASE} after 3 tries (${String(last?.message || last).split("\n")[0]}). Check your connection and try again.`);
+  }
+
+  async html(path) {
+    return this.visit(async () => {
+      const pg = await this.page();
+      try {
+        await pg.goto(BASE + path, { waitUntil: "domcontentloaded", timeout: 60000 });
+        if ((await pg.title()).includes("Just a moment"))
+          throw new SiteError(`${BASE} is showing a verification page; piraibqp does not solve those. Set PIRAIBQP_SITE to a site that serves plain pages.`);
+        return await pg.content();
+      } finally {
+        await pg.close().catch(() => {});
+      }
+    });
   }
 
   /** Past-paper subjects: [{slug, name, count}] */
@@ -106,32 +142,42 @@ export class Site {
       .filter((r) => safe(r.slug));
   }
 
-  /** Subject guides: walk /subject-guides two folder levels deep. [{group, subject, slug, title}] */
-  async guides() {
+  /**
+   * Guides for one subject: read the group pages under /subject-guides, then only the folder named
+   * like the subject. [{trail, slug, title}]
+   */
+  async guidesFor(subjectName) {
+    const norm = (x) => x.toLowerCase().replace(/[^a-z]+/g, " ").trim();
+    const want = norm(subjectName);
     const out = [];
-    const walk = async (path, trail, depth) => {
-      for (const r of parseRows(await this.html(path))) {
-        if (r.href.startsWith("/documents/")) safe(r.href.slice(11)) && out.push({ trail, slug: r.href.slice(11), title: r.title });
-        else if (r.href.startsWith("/subject-guides/") && depth < 2 && !/donated|exam pack/i.test(r.title))
-          await walk(r.href, [...trail, r.title], depth + 1);
-      }
+    const docs = (rows, trail) => {
+      for (const r of rows)
+        if (r.href.startsWith("/documents/") && safe(r.href.slice(11))) out.push({ trail, slug: r.href.slice(11), title: r.title });
     };
-    await walk("/subject-guides", [], 0);
+    const groups = parseRows(await this.html("/subject-guides")).filter((r) => r.href.startsWith("/subject-guides/") && !/donated|exam pack/i.test(r.title));
+    for (const g of groups) {
+      const rows = await this.html(g.href);
+      const parsed = parseRows(rows);
+      docs(parsed.filter((r) => norm(r.title).startsWith(`${want} guide`)), [g.title]);
+      const folder = parsed.find((r) => r.href.startsWith("/subject-guides/") && norm(r.title) === want);
+      if (folder) {
+        docs(parseRows(await this.html(folder.href)), [g.title, folder.title]);
+        break;
+      }
+    }
     return out;
   }
 
   /** Open /documents/<slug>; its viewer requests the PDF; return that response's bytes. One retry. */
   async download(slug) {
     if (!safe(slug)) throw new SiteError(`Unexpected document id: ${slug}`);
-    for (let attempt = 0; ; attempt++) {
-      try {
-        return await this.#downloadOnce(slug);
-      } catch (e) {
-        if (e instanceof SiteError || attempt >= 1) throw e;
-      }
-    }
+    return this.visit(() => this.#downloadOnce(slug));
   }
 
+  /**
+   * The document page names its PDF (schema.org "contentUrl"); fetch that file from the same site, inside the
+   * page. Older pages without it: take the PDF the viewer loads.
+   */
   async #downloadOnce(slug) {
     const pg = await this.page();
     const hits = [];
@@ -140,15 +186,42 @@ export class Site {
       if (u.startsWith(BASE + "/p/") && u.toLowerCase().endsWith(".pdf")) hits.push(r);
     });
     try {
-      await pg.goto(`${BASE}/documents/${slug}`, { waitUntil: "networkidle2", timeout: 90000 });
+      await pg.goto(`${BASE}/documents/${slug}`, { waitUntil: "domcontentloaded", timeout: 60000 });
       if ((await pg.title()).includes("Just a moment")) throw new SiteError("The site is showing a verification page; stopping.");
-      if (!hits.length) throw new Error(`No PDF was loaded for ${slug}`);
-      const body = Buffer.from(await hits.at(-1).buffer());
+      const named = pdfPathOf(await pg.content());
+      let body;
+      if (named) {
+        const b64 = await pg.evaluate(async (url) => {
+          const r = await fetch(url, { credentials: "same-origin" });
+          if (!r.ok) return `!${r.status}`;
+          const bytes = new Uint8Array(await r.arrayBuffer());
+          let bin = "";
+          for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+          return btoa(bin);
+        }, BASE + named);
+        if (b64.startsWith("!")) throw new Error(`${slug}: the PDF request failed (HTTP ${b64.slice(1)})`);
+        body = Buffer.from(b64, "base64");
+      } else {
+        await pg.waitForNetworkIdle({ idleTime: 1000, timeout: 30000 }).catch(() => {});
+        if (!hits.length) throw new Error(`No PDF was found for ${slug}`);
+        body = Buffer.from(await hits.at(-1).buffer());
+      }
       if (body.subarray(0, 4).toString() !== "%PDF") throw new Error(`${slug}: response was not a PDF`);
-      await new Promise((r) => setTimeout(r, DELAY_MS));
       return body;
     } finally {
       await pg.close().catch(() => {});
     }
+  }
+}
+
+/** "/p/....pdf" from the page's JSON-LD contentUrl (any host: the file lives on this site too). */
+export function pdfPathOf(html) {
+  const m = html.match(/"contentUrl"\s*:\s*"(https?:\/\/[^"]+?\.pdf)"/i);
+  if (!m) return null;
+  try {
+    const u = new URL(m[1]);
+    return u.pathname.startsWith("/p/") && !u.pathname.includes("..") ? u.pathname : null;
+  } catch {
+    return null;
   }
 }

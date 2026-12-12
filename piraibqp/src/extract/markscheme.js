@@ -1,7 +1,7 @@
 // Cut a markscheme into per-question answer regions (verbatim crops).
 // Written papers: tables headed "Question | Answers | Notes | Total", rows labelled "1. a ii".
 // Multiple-choice papers: a grid of "N. A" pairs; each pair becomes a small cell crop.
-import { FOOTER_Y, SECTION, START } from "./paper.js";
+import { findQuestions, FOOTER_Y, SECTION, START } from "./paper.js";
 
 const HEADER_ROW = /^\s*Question\b[\s\S]*\bAnswers?\b/i;
 const ROW_X_MAX = 80;
@@ -56,6 +56,18 @@ export function findAnswers(pages) {
       else regs.push({ page: p, y0: y - 2, y1: end });
     });
   }
-  if (!ms.header) ms.cells = findCells(pages);
+  if (ms.header) return ms;
+  // no answer table: a multiple-choice grid, or a markscheme laid out like the paper
+  // ("1." in the margin, "Question N continued." at the top of later pages), as in maths
+  ms.cells = findCells(pages);
+  const FRONT = /instructions to examiners|abbreviations|method of marking|implied marks|misread|follow through/i;
+  let fromPage = 0;
+  while (fromPage < pages.n && FRONT.test(pages.get(fromPage).blocks.map((b) => b.text).join(" "))) fromPage++;
+  for (let p = 0; p < Math.min(pages.n, 8); p++) if (FRONT.test(pages.get(p).blocks.map((b) => b.text).join(" "))) fromPage = Math.max(fromPage, p + 1);
+  const qs = findQuestions(pages, { fromPage });
+  if (qs.length >= 2 && !(Object.keys(ms.cells).length >= 20 && qs.length < 5)) {
+    ms.cells = {};
+    for (const q of qs) ms.rows[q.label] = q.regions;
+  }
   return ms;
 }

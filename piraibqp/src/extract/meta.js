@@ -5,9 +5,11 @@ const NORMAL = { español: "Spanish", deutsch: "German", français: "French" };
 
 export function metaFromTitle(raw) {
   const title = raw.replace(/\.pdf$/i, "").replace(/_/g, " ").replace(/\s+/g, " ").trim();
-  const paper = title.match(/\bpaper\s*(\d[A-Za-z]?)\b/i)?.[1]?.toUpperCase() || null;
-  const level = title.match(/\b(HL|SL)\b/)?.[1] || (/higher level/i.test(title) ? "HL" : /standard level/i.test(title) ? "SL" : null);
-  const tz = title.match(/\b(TZ\w{1,2})\b/i)?.[1]?.toUpperCase() || null;
+  // "paper 1A", "Paper 2", or the short "P1" some folders use
+  const paper = title.match(/\b(?:paper\s*|P)(\d[A-C]?)\b/i)?.[1]?.toUpperCase() || null;
+  // "HL", "SL", or glued to a course code: "AAHL", "AISL"
+  const level = title.match(/\b(?:AA|AI)?(HL|SL)\b/i)?.[1]?.toUpperCase() || (/higher level/i.test(title) ? "HL" : /standard level/i.test(title) ? "SL" : null);
+  const tz = title.match(/\b(TZ\w{1,2})\b/i)?.[1]?.toUpperCase() || title.match(/\bZone ([A-C])\b/i)?.[1]?.replace(/^/, "TZ") || null;
   const lang = title.match(LANGS)?.[1];
   const subject = title.split(/\s+paper\b/i)[0].replace(/\b(HL|SL)\b/g, "").trim() || null;
   return {

@@ -56,7 +56,7 @@ export function buildModel(themes) {
 }
 
 /** Best-matching subtopic codes for a question: the top one, plus a close runner-up. */
-export function classify(model, text) {
+export function classify(model, text, allow = null) {
   const q = tf(tokens(text));
   const v = {};
   let norm = 0;
@@ -69,6 +69,7 @@ export function classify(model, text) {
   norm = Math.sqrt(norm);
   if (!norm) return [];
   const scored = model.subs
+    .filter((s) => !allow || allow.has(s.code))
     .map((s) => {
       let dot = 0;
       for (const t in v) if (s.w[t]) dot += v[t] * s.w[t];

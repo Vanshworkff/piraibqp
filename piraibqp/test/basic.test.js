@@ -94,3 +94,10 @@ test("ids from the site cannot escape the data folder", async () => {
   const lib = new (await import("../src/library.js")).Library();
   assert.throws(() => lib.pdfPath("../evil"));
 });
+
+test("PDF path comes from the page's contentUrl, on this site only", async () => {
+  const { pdfPathOf } = await import("../src/site.js");
+  assert.equal(pdfPathOf('{"contentUrl":"https://ibdocs.re/p/IB%20PAST/Bio_paper_1A.pdf","x":1}'), "/p/IB%20PAST/Bio_paper_1A.pdf");
+  assert.equal(pdfPathOf('{"contentUrl":"https://evil.example/q/x.pdf"}'), null);
+  assert.equal(pdfPathOf("<html>no data</html>"), null);
+});

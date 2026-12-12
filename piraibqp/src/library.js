@@ -14,8 +14,8 @@ import { SAFE_SLUG, Site } from "./site.js";
 import { parseGuide } from "./syllabus.js";
 
 const DAY = 864e5;
-const EXTRACT_VERSION = 1;
-const INDEX_VERSION = 2;
+const EXTRACT_VERSION = 3;
+const INDEX_VERSION = 3;
 const LANGUAGE_COURSE = / (A Literature|A Language and Literature|A1|A2|B|ab initio)$/i;
 
 const fileId = (slug) => {
@@ -62,9 +62,17 @@ export class Library {
   async listing(subject, { refresh = false } = {}) {
     const file = sub("index", "subjects", `${fileId(subject.slug)}.json`);
     let idx = readJSON(file, null);
-    if (refresh || !fresh(idx, 7) || idx.v !== INDEX_VERSION) {
-      const entries = idx?.raw && !refresh && fresh(idx, 7) ? idx.raw : await (await this.browser()).listing(subject.slug);
-      idx = { v: INDEX_VERSION, synced: idx?.raw && !refresh && fresh(idx, 7) ? idx.synced : Date.now(), raw: entries,
+    if (refresh || !fresh(idx, 1) || idx.v !== INDEX_VERSION) {
+      let entries = idx?.raw && !refresh && fresh(idx, 1) ? idx.raw : null;
+      if (!entries) {
+        try {
+          entries = await (await this.browser()).listing(subject.slug);
+        } catch (e) {
+          if (!idx?.raw) throw e;
+          entries = idx.raw; // offline or site busy: use the last list
+        }
+      }
+      idx = { v: INDEX_VERSION, synced: idx?.raw && !refresh && fresh(idx, 1) ? idx.synced : Date.now(), raw: entries,
         entries: entries.map((e) => ({ ...e, meta: metaFromTitle(e.title) })) };
       writeJSON(file, idx);
     }
@@ -84,23 +92,29 @@ export class Library {
   /** maxYear: the newest exam session we have papers for (a guide for exams not yet sat is skipped). */
   async syllabus(subject, { refresh = false, maxYear = 9999 } = {}) {
     const file = sub("index", "syllabus", `${fileId(subject.slug)}.json`);
-    let syl = readJSON(file, null);
-    if (syl && !refresh) return syl;
-    const guide = await this.latestGuide(subject.name, maxYear);
-    if (!guide) return null;
-    const bytes = await (await this.browser()).download(guide.slug);
+    const old = readJSON(file, null);
+    if (old?.synced && !refresh && fresh(old, 1)) return old; // topic index: re-read once a day
+    let guide, bytes;
+    try {
+      guide = await this.latestGuide(subject.name, maxYear, refresh || !!old);
+      if (!guide) return old;
+      bytes = await (await this.browser()).download(guide.slug);
+    } catch (e) {
+      if (old) return old; // offline or site busy: yesterday's topics are fine
+      throw e;
+    }
     const parsed = parseGuide(new Pages(openPdf(bytes)));
-    if (!parsed) return null;
-    syl = { guide: guide.title, year: guide.year, themes: parsed.themes.map((t) => ({ ...t, subs: t.subs.map(({ text, ...s }) => s) })), model: buildModel(parsed.themes) };
+    if (!parsed) return old;
+    const syl = { synced: Date.now(), guide: guide.title, year: guide.year, themes: parsed.themes.map((t) => ({ ...t, subs: t.subs.map(({ text, ...s }) => s) })), model: buildModel(parsed.themes) };
     writeJSON(file, syl);
     return syl;
   }
 
-  async latestGuide(subjectName, maxYear = 9999) {
-    const file = sub("index", "guides.json");
+  async latestGuide(subjectName, maxYear = 9999, refresh = false) {
+    const file = sub("index", "guides", `${subjectName.replace(/[^A-Za-z0-9]+/g, "_")}.json`);
     let idx = readJSON(file, null);
-    if (!fresh(idx, 30)) {
-      idx = { synced: Date.now(), list: await (await this.browser()).guides() };
+    if (refresh || !fresh(idx, 1)) {
+      idx = { synced: Date.now(), list: await (await this.browser()).guidesFor(subjectName) };
       writeJSON(file, idx);
     }
     const norm = (s) => s.toLowerCase().replace(/[^a-z]+/g, " ").trim();
@@ -199,6 +213,8 @@ export class Library {
   /** All questions of the given papers, tagged with syllabus subtopics. */
   questions(papers, syllabus) {
     const out = [];
+    // SL papers can only be about SL content: never tag them with HL-only subtopics
+    const slCodes = syllabus ? new Set(syllabus.themes.flatMap((t) => t.subs).filter((s) => !s.hl).map((s) => s.code)) : null;
     for (const p of papers) {
       const x = this.extracted(p.slug);
       if (!x) continue;
@@ -215,7 +231,7 @@ export class Library {
           text: q.text,
           answer,
           answerHeader: ms?.header && answer.length && !answer[0].cell ? ms.header : null,
-          topics: syllabus ? classify(syllabus.model, q.text) : [],
+          topics: syllabus ? classify(syllabus.model, q.text, p.meta.level === "SL" ? slCodes : null) : [],
         });
       }
     }

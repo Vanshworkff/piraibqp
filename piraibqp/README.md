@@ -3,16 +3,15 @@
 Build IB practice papers from **real past-paper questions**, in a few keystrokes:
 
 ```
-┌   piraibqp  v0.1.0
+┌   piraibqp
 │  Hello! Let's build a practice paper from real IB past-paper questions.
 ◇  Subject      Biology
 ◇  Level        SL + HL
 ◇  Topics / subtopics   A Unity and diversity, C1.3 Photosynthesis
-◇  Which exam sessions?   Latest syllabus (May 2025 onwards)
-◇  Papers       Paper 1A, Paper 1B, Paper 2
-◇  Found 105 questions (314 marks). How long should the paper be?   About 30 marks
-◇  Answer key   After the questions
-◇  Save to folder   ~/Documents/IB practice papers
+◇  How many marks?      30
+◇  Duration in minutes  60
+◇  Save to folder       ~/Documents/IB practice papers
+◇  Found 52 matching questions (118 marks)
 ◇  Built 10 questions · 30 marks
 └  Good luck!
 ```
@@ -26,10 +25,13 @@ sub-parts intact). Nothing is generated or reworded. The answer key is the match
 Needs Node.js 20 or newer. Everything else comes with the package or is fetched automatically on first use.
 
 ```bash
-npm install -g piraibqp     # a few seconds: no browser download at install time
+npm install -g piraibqp     # note the -g: it puts the `piraibqp` command on your PATH
 piraibqp
 ```
-Or without installing: `npx piraibqp`.
+Or run it without installing: `npx piraibqp`.
+
+`npm i piraibqp` **without `-g`** only adds it to the current folder's `node_modules`, so typing `piraibqp`
+gives "command not found". Use `-g`, or run `npx piraibqp` (from that folder it uses the local copy).
 
 To read the site piraibqp uses the Google Chrome, Edge or Chromium already on your computer. If there is none, it
 downloads a small headless Chrome (about 90 MB) the first time it needs one, into your user cache folder, where it
@@ -41,20 +43,38 @@ Type to filter, `↑↓` to move, `space` to select, `enter` to confirm, `ctrl+c
 1. **Subject**: start typing. English-language subjects only.
 2. **Level**: HL, SL or SL + HL (HL-only subtopics are hidden for SL; duplicate SL/HL questions are dropped).
 3. **Topics / subtopics**: read from the latest English subject guide on the site. Selecting a topic selects all its subtopics.
-4. **Exam sessions**: the latest syllabus by default (sessions from the guide's first-assessment year), all years, or pick.
-5. **Papers**: 1A / 1B / 2 ... as listed for that subject.
-6. **Length**: about 30 / 60 / 100 marks, all matching questions, or a custom total (spread across the chosen subtopics).
-7. **Answer key** (after the questions / separate PDF / none), **writing space**, **title**, **folder**.
+4. **Marks**: type the total you want. Questions are spread across the chosen subtopics.
+5. **Duration**: 2 minutes per mark is filled in; type another number to change it. It is printed on the cover.
+6. **Folder**: where the PDF goes. The answer key follows the questions in the same PDF.
+
+You don't pick years or papers: piraibqp uses the current syllabus's papers, newest session first, and downloads
+only as many as it needs to find enough matching questions. The first build of a subject takes a few minutes; later
+ones reuse what was downloaded.
+
+### Subjects
+Topic lists are read from each subject's guide. They work for the current **Biology, Chemistry, Physics and
+Mathematics: analysis and approaches** guides; for other subjects the topic step is skipped and questions come from all
+topics. Scanned papers without a text layer cannot be cut into questions and are left out.
 
 Other commands: `piraibqp refresh` (re-read the site's subject list and guides), `piraibqp cache [clear]`, `piraibqp where`, `piraibqp setup`.
+
+## Troubleshooting
+- **"command not found"** after `npm i piraibqp`: install with `-g`, or use `npx piraibqp` (see Install).
+- **"Could not load a page ... after 3 tries"**: the site did not answer (offline, or it is busy). Try again later.
+  piraibqp waits between pages, retries, and restarts its browser if it crashes (if your Chrome keeps closing, it
+  switches to its own headless Chrome).
+- **"is showing a verification page"**: the site is behind a bot check, which piraibqp does not get past. Use the
+  default site or another one with `PIRAIBQP_SITE`.
+- **Stale or odd results**: `piraibqp refresh` re-reads the site; `piraibqp cache clear` empties the PDF cache.
+- **Anything else**: run with `DEBUG=1 piraibqp` and open an issue with the output.
 
 ## How it works
 - **Site** (`src/site.js`): `https://dl.ibdocs.re` by default (`PIRAIBQP_SITE` to change), read with a headless Chrome that
   identifies itself as `piraibqp/<version> (personal study tool)`, one page at a time with a pause. It does not solve
   verification/CAPTCHA pages; if a site shows one, piraibqp stops and says so.
-- **Index**: subject lists, document listings and the parsed syllabus are cached as JSON (subjects 14 days, listings 7).
+- **Index**: subject lists, document listings and the parsed syllabus are cached as JSON (subjects 14 days; a subject's topics and paper list 24 hours).
   English documents only (German/Spanish/... versions are skipped).
-- **PDFs** are downloaded only for the sessions you choose, the first time. Extracted questions are kept (small JSON);
+- **PDFs** are downloaded only when needed, the first time. Extracted questions are kept (small JSON);
   the PDFs themselves are a cache capped at 200 MB and are fetched again when a build needs a trimmed one.
 - **Extraction** (`src/extract/`): MuPDF text geometry. Questions start at `N.` in the left margin; headers, footers,
   "Turn over", continuation notes and blank pages are trimmed. Marks come from `[n]` / `[Maximum marks: n]`.
