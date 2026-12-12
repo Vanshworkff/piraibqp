@@ -39,6 +39,20 @@ To read the site piraibqp uses the Google Chrome, Edge or Chromium already on yo
 downloads a small headless Chrome (about 90 MB) the first time it needs one, into your user cache folder, where it
 survives upgrades. `piraibqp setup` does that ahead of time.
 
+### Without Node.js: installers
+The [GitHub releases](https://github.com/hxous11/piraibqp/releases) have standalone installers that bring their own
+runtime:
+
+| System | File | Notes |
+| --- | --- | --- |
+| macOS 11+ (Apple silicon and Intel) | `piraibqp-<version>-macos.pkg` | Installs a `piraibqp` folder (default: Applications; **Customize → Location → Other…** to choose). Unsigned: if macOS blocks it, open **System Settings → Privacy & Security → Open Anyway**. |
+| Windows 10/11 (x64) | `piraibqp-<version>-windows-x64-setup.exe` | Choose the folder; adds a Start-menu entry and an uninstaller. Unsigned: SmartScreen → **More info → Run anyway**. |
+| Debian / Ubuntu | `piraibqp_<version>_amd64.deb` / `_arm64.deb` | `sudo apt install ./piraibqp_<version>_amd64.deb`, then `piraibqp`. |
+| Other Linux | `piraibqp-<version>-linux-x64.tar.gz` / `-arm64` | Unpack anywhere and run `./piraibqp`. |
+
+Each installs a `piraibqp` folder with a `README.txt` on how to use it. Maintainers build them on a Mac with
+`node packaging/build.mjs` (the Windows installer needs NSIS: `brew install makensis`); output goes to `packaging/dist/`.
+
 ## Use
 Type to filter, `↑↓` to move, `space` to select, `enter` to confirm, `?` (on the first menu) for settings,
 `ctrl+c` to quit. The first menu offers:

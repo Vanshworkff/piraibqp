@@ -2,3 +2,5 @@ node_modules/
 .cache/
 data/
 *.tgz
+packaging/build/
+packaging/dist/
