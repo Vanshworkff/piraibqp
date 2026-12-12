@@ -47,6 +47,9 @@ const shortRef = (e, withLevel) =>
   [`${e.session.startsWith("Nov") ? "N" : "M"}${e.session.slice(-2)}`, `P${e.meta.paper || "?"}`, e.meta.tz, withLevel ? e.meta.level : null].filter(Boolean).join(" ");
 
 const MAX_MARKS = 150;
+const ver = () => dim(`piraibqp v${VERSION}`);
+/** Every run ends with the version, so it is on screen however far the menus scrolled. */
+const outro = (s = "") => p.outro(`${s}${s ? "   " : ""}${ver()}`);
 const green = (s) => `\x1b[32m${s}\x1b[39m`;
 /** "Finding questions  ━━━━━━━━━━━━━━━━━━━━━━━━  42%" with a green bar. */
 function progressLine(label, frac) {
@@ -168,7 +171,7 @@ async function offerUpdate({ force = false } = {}) {
   try {
     const msg = await applyUpdate(info, (f) => s.message(progressLine("Updating", f)));
     s.stop(msg);
-    p.outro("Start piraibqp again to use the new version.");
+    outro("Start piraibqp again to use the new version.");
     return true;
   } catch (e) {
     s.error(`Update failed: ${String(e.message || e).split("\n")[0]}`);
@@ -201,7 +204,7 @@ async function main_menu() {
     let choice;
     try {
       choice = await p.select({
-        message: "What would you like to do?",
+        message: `What would you like to do?  ${ver()}`,
         signal: ac.signal,
         options: [
           { value: "build", label: "Build a practice paper", hint: "real past-paper questions + answer key" },
@@ -228,7 +231,7 @@ async function settingsMenu() {
     const c = lib.cacheInfo();
     const key = { appended: "after the questions", separate: "separate PDF", none: "off" };
     const pick = await p.select({
-      message: "Settings",
+      message: `Settings  ${ver()}`,
       options: [
         { value: "outDir", label: "Save papers to", hint: tilde(cfg.outDir) },
         { value: "writingSpace", label: "Writing space", hint: cfg.writingSpace ? "on · 2 dotted lines per mark" : "off" },
@@ -304,7 +307,7 @@ async function spaceFlow() {
     } else if (x.toLowerCase().endsWith(".pdf")) files.push(x);
     else p.log.warn(`Not a PDF, skipped: ${tilde(x)}`);
   }
-  if (!files.length) return p.outro("Nothing to do.");
+  if (!files.length) return outro("Nothing to do.");
   const made = [];
   const s = p.spinner();
   s.start("Adding writing space");
@@ -334,10 +337,10 @@ async function spaceFlow() {
     }
   }
   s.stop(`Added writing space to ${made.length} of ${files.length} PDF${files.length > 1 ? "s" : ""}`);
-  if (!made.length) return p.outro("Nothing was made.");
+  if (!made.length) return outro("Nothing was made.");
   p.note(made.map((f) => cyan(f)).join("\n"), "Saved next to the originals");
   if (ask(await p.confirm({ message: made.length > 1 ? "Open the first one now?" : "Open it now?", initialValue: true }))) openFile(made[0]);
-  p.outro("Good luck!");
+  outro("Good luck!");
 }
 
 async function flow() {
@@ -492,7 +495,7 @@ async function flow() {
     bar.stop(`Found ${qs.length} matching questions (${found} marks)`);
     if (finder.failed.length) p.log.warn(`${finder.failed.length} PDF${finder.failed.length > 1 ? "s" : ""} could not be read and were skipped (${finder.failed[0].title}: ${finder.failed[0].error})`);
     if (!qs.length) {
-      p.outro("No questions matched. Try more topics or both levels.");
+      outro("No questions matched. Try more topics or both levels.");
       return;
     }
     if (found < marks) p.log.warn(`Only ${found} marks of questions match these topics, so the paper is shorter than ${marks}.`);
@@ -580,7 +583,7 @@ async function flow() {
     p.note(items.outs.map((f) => cyan(f)).join("\n"), "Saved");
     const open = ask(await p.confirm({ message: "Open it now?", initialValue: true }));
     if (open) openFile(items.outs[0]);
-    p.outro("Good luck!");
+    outro("Good luck!");
   } finally {
     await lib.close();
   }
@@ -590,7 +593,7 @@ async function uninstall() {
   const { plan, run } = await import("./uninstall.js");
   const pl = plan();
   console.log();
-  p.intro(`${bold(" piraibqp ")} ${dim("uninstall")}`);
+  p.intro(`${bold(" piraibqp ")} ${dim(`v${VERSION} · uninstall`)}`);
   const what = [...pl.remove.map((d) => `delete ${tilde(d)}`), ...pl.steps];
   p.note(`${what.length ? what.map((w) => `• ${w}`).join("\n") : "Nothing saved on this computer."}\n\n${dim("Your practice papers are not touched.")}`, "This will");
   const yes = await p.confirm({ message: "Uninstall piraibqp?", initialValue: false });
@@ -599,7 +602,7 @@ async function uninstall() {
     return false;
   }
   for (const line of run(pl)) p.log.info(line);
-  p.outro("piraibqp is uninstalled. Thanks for using it!");
+  outro("piraibqp is uninstalled. Thanks for using it!");
   return true;
 }
 
@@ -624,7 +627,8 @@ export async function main(argv) {
   if (cmd === "where") return console.log(dataDir());
   if (cmd === "uninstall") return void (await uninstall());
   if (cmd === "update") {
-    if (!(await offerUpdate({ force: true }))) p.outro("");
+    p.intro(`${bold(" piraibqp ")} ${dim(`v${VERSION} · update`)}`);
+    if (!(await offerUpdate({ force: true }))) outro();
     return;
   }
   if (cmd === "cache") {
@@ -655,7 +659,7 @@ export async function main(argv) {
   } catch (e) {
     p.log.error(e instanceof SiteError || !process.env.DEBUG ? String(e?.message || e) : String(e?.stack || e));
     if (!(e instanceof SiteError)) p.log.message(dim("Run with DEBUG=1 for details, or report it at https://github.com/hxous11/piraibqp/issues"));
-    p.outro("Stopped.");
+    outro("Stopped.");
     process.exitCode = 1;
   }
 }
