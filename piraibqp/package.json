@@ -1,0 +1,41 @@
+{
+  "name": "piraibqp",
+  "version": "0.1.0",
+  "description": "Build IB practice papers from real past-paper questions: pick subject, level and syllabus topics; get a printable PDF with the matching markscheme.",
+  "keywords": [
+    "ib",
+    "ibdp",
+    "international-baccalaureate",
+    "past-papers",
+    "practice-paper",
+    "markscheme",
+    "pdf",
+    "cli"
+  ],
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "bin": {
+    "piraibqp": "bin/piraibqp.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    ".puppeteerrc.cjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "preferGlobal": true,
+  "scripts": {
+    "test": "node --test",
+    "prepublishOnly": "node --test"
+  },
+  "dependencies": {
+    "@clack/prompts": "^1.9.0",
+    "mupdf": "^1.28.6",
+    "pdf-lib": "^1.17.1",
+    "puppeteer": "^26.1.0"
+  }
+}

@@ -1,8 +1,18 @@
 # Sources
 
-**Status: not implemented for pirateib.sh.** I could not inspect the site (network blocked from the build environment and from the device sandbox), and I chose not to write a scraper aimed at that site's catalogue. The source layer is therefore generic:
+## Default site: `https://dl.ibdocs.re` (`PIRAIBQP_SITE` to change)
+piraibqp (`piraibqp/src/site.js`) reads it with its bundled headless Chrome, identified as `piraibqp/0.1 (personal study tool)`,
+one page at a time with a pause:
 
-1. `sources/local.py`: point at any folder of paper + markscheme PDFs you already have (or downloaded yourself).
-2. `sources/base.fetch_with_fallback(rel_path, mirrors, dest)`: tries each base URL from your own config in order and keeps the first valid PDF. You supply mirror base URLs and relative paths; a catalogue/manifest adapter for a specific site can be added as a small module under `sources/` by you, matching its directory naming.
+- `/past-papers-by-subject` and `/past-papers-by-subject/<subject>`: subjects and every paper/markscheme with its
+  session. Titles give level, paper, zone, language and markscheme flag; only English documents are used.
+- `/subject-guides/...`: the subject guides; the latest English guide with exams already sat supplies the
+  topics/subtopics.
+- `/documents/<slug>`: the viewer loads `/p/.../<file>.pdf`; that response is saved. Only the sessions you choose are
+  fetched, once.
 
-Open questions for whoever writes the adapter: how the site names papers vs markschemes, how sessions/subjects are encoded, and whether a directory listing is available.
+No stealth or fingerprint tricks and no challenge solving: if a site shows a verification page, piraibqp stops.
+`robots.txt` on that site disallows `/api/` and `/d/`; piraibqp uses neither.
+
+## Sites that block scripts
+`dl.pirateib.sh` and `arrib.cc` answer scripts with a Cloudflare challenge, which piraibqp does not solve.

@@ -1,11 +1,8 @@
-.env
-.venv/
-build/
-dist/
+.DS_Store
+.serena/
+.secrets/
+.npm-cache/
 __pycache__/
 *.pyc
-.DS_Store
-*.egg-info/
-package.json
-package-lock.json
-MathExs.pdf
+node_modules/
+*.tgz

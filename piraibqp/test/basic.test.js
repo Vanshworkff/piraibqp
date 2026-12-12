@@ -1,0 +1,96 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { PDFDocument, StandardFonts } from "pdf-lib";
+
+process.env.PIRAIBQP_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "piraibqp-test-"));
+const { metaFromTitle, pairKey } = await import("../src/extract/meta.js");
+const { isEnglishSubject } = await import("../src/library.js");
+const { findQuestions } = await import("../src/extract/paper.js");
+const { findAnswers } = await import("../src/extract/markscheme.js");
+const { openPdf, Pages } = await import("../src/pdf.js");
+const { buildModel, classify } = await import("../src/classify.js");
+const { build } = await import("../src/compose.js");
+
+/** A4 PDF from [[ [x, yFromTop, text], ... ] per page]. */
+async function pdf(pages) {
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  for (const items of pages) {
+    const p = doc.addPage([595.28, 841.89]);
+    for (const [x, y, t] of items) p.drawText(t, { x, y: 841.89 - y, size: 10, font });
+  }
+  return doc.save();
+}
+
+test("titles: level, paper, zone, language, markscheme", () => {
+  assert.deepEqual(
+    (({ level, paper, tz, language, kind }) => ({ level, paper, tz, language, kind }))(metaFromTitle("Biology paper 2 TZ1 [German] HL markscheme")),
+    { level: "HL", paper: "2", tz: "TZ1", language: "German", kind: "markscheme" },
+  );
+  const a = metaFromTitle("Biology HL Paper 1A TZA");
+  assert.equal(a.level, "HL");
+  assert.equal(a.paper, "1A");
+  assert.equal(pairKey(metaFromTitle("Physics paper 2 TZ2 SL"), "May 2025"), pairKey(metaFromTitle("Physics paper 2 TZ2 SL markscheme"), "May 2025"));
+});
+
+test("only English-language subjects", () => {
+  assert.ok(isEnglishSubject("Biology"));
+  assert.ok(isEnglishSubject("English A Literature"));
+  assert.ok(!isEnglishSubject("French B"));
+  assert.ok(!isEnglishSubject("Spanish ab initio"));
+});
+
+test("questions are cut at their numbers, furniture excluded", async () => {
+  const bytes = await pdf([
+    [[300, 40, "- 2 -"], [44, 100, "1."], [70, 100, "Cells divide by mitosis. Outline the stages. [4]"], [44, 300, "2."], [70, 300, "Describe enzyme activity and temperature. [3]"], [500, 800, "Turn over"]],
+    [[70, 80, "(Question 2 continued)"], [70, 120, "Explain the role of the active site. [2]"], [44, 400, "3."], [70, 400, "State one function of water. [1]"]],
+  ]);
+  const qs = findQuestions(new Pages(openPdf(bytes)));
+  assert.deepEqual(qs.map((q) => q.label), ["1", "2", "3"]);
+  assert.equal(qs[1].regions.length, 2);
+  assert.equal(qs[1].marks, 5);
+  assert.ok(qs[1].regions[1].y0 > 82, "continuation marker trimmed");
+  assert.ok(qs.every((q) => q.regions.every((r) => r.y1 <= 780)));
+});
+
+test("multiple-choice key becomes one cell per question", async () => {
+  const items = [];
+  for (let i = 1; i <= 12; i++) items.push([66 + Math.floor((i - 1) / 6) * 150, 110 + ((i - 1) % 6) * 25, `${i}.`], [90 + Math.floor((i - 1) / 6) * 150, 110 + ((i - 1) % 6) * 25, "ABCD"[i % 4]]);
+  const ms = findAnswers(new Pages(openPdf(await pdf([items]))));
+  assert.equal(Object.keys(ms.cells).length, 12);
+  assert.ok(ms.cells["7"].x1 < 66 + 300);
+});
+
+test("classifier picks the subtopic whose guide text matches", () => {
+  const model = buildModel([{ key: "A", subs: [
+    { code: "A1.1", name: "Water", text: "hydrogen bonds cohesion adhesion solvent polar water molecules" },
+    { code: "C1.1", name: "Enzymes and metabolism", text: "enzyme active site substrate denaturation temperature pH" },
+  ] }]);
+  assert.deepEqual(classify(model, "Explain how temperature affects the active site of an enzyme."), ["C1.1"]);
+});
+
+test("composer writes paper + separate key", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "piraibqp-out-"));
+  const src = path.join(dir, "src.pdf");
+  fs.writeFileSync(src, await pdf([[[44, 100, "1."], [70, 100, "A question. [2]"]]]));
+  const outs = await build(
+    [{ label: "Test Q1", marks: 2, regions: [{ file: src, page: 0, y0: 90, y1: 120 }], answer: [{ file: src, page: 0, y0: 90, y1: 120 }], answerHeader: null }],
+    { title: "T", outDir: dir, answerKey: "separate", space: "per_mark" },
+  );
+  assert.equal(outs.length, 2);
+  for (const f of outs) assert.ok((await PDFDocument.load(fs.readFileSync(f))).getPageCount() >= 1);
+});
+
+test("ids from the site cannot escape the data folder", async () => {
+  const { parseRows, SAFE_SLUG } = await import("../src/site.js");
+  assert.ok(SAFE_SLUG.test("biology-guide-2025-english-2ac1e458a9b1a34c"));
+  assert.ok(!SAFE_SLUG.test("../../etc/passwd"));
+  assert.ok(!SAFE_SLUG.test("a/b"));
+  const rows = parseRows('<a class="file-row" href="/documents/../x"><span title="Bad">x</span></a>');
+  assert.equal(rows.length, 1); // parsed, but listing() drops it: covered by SAFE_SLUG
+  const lib = new (await import("../src/library.js")).Library();
+  assert.throws(() => lib.pdfPath("../evil"));
+});
