@@ -57,7 +57,7 @@ export function writeJSON(file, value) {
 const DEFAULT_SETTINGS = {
   outDir: path.join(os.homedir(), "Documents", "IB practice papers"),
   answerKey: "appended",
-  space: "none",
+  writingSpace: true, // boxed dotted lines after each written question, 2 per mark
   cacheMB: 200,
 };
 

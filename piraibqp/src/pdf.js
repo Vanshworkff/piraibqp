@@ -41,6 +41,26 @@ export class Pages {
 
   /** Lowest y of vector drawings / images between top and limit (diagrams with no text under them). */
   drawingBottom(i, top, limit) {
+    const info = this.rectsOf(i);
+    let best = 0;
+    for (const [x0, y0, x1, y1] of info.rects)
+      // skip the page-edge hatching some papers have in the margins (it runs off the page)
+      if (y0 >= top - 1 && y1 <= limit && y1 - y0 < 0.7 * info.h && x1 - x0 > 2 && x0 > 8 && x1 < info.w - 8) best = Math.max(best, y1);
+    return best;
+  }
+
+  /** Answer lines between y0 and y1: long flat drawn rules (dotted or solid) at least half the page wide. */
+  answerLines(i, y0, y1) {
+    const info = this.rectsOf(i);
+    const ys = new Set();
+    for (const [a, b, c, d] of info.rects) if (b >= y0 - 1 && d <= y1 + 1 && d - b < 3 && c - a > 0.5 * info.w) ys.add(Math.round(b));
+    // lines typed as dots: ". . . . . . ." / "............"
+    for (const b of info.blocks)
+      for (const l of b.lines) if (l.y0 >= y0 - 1 && l.y1 <= y1 + 1 && /^[.\s…]{30,}$/.test(l.text) && (l.text.match(/[.…]/g) || []).length >= 25) ys.add(Math.round(l.y0));
+    return ys.size;
+  }
+
+  rectsOf(i) {
     const info = this.get(i);
     if (!info.rects) {
       const rects = [];
@@ -60,10 +80,7 @@ export class Pages {
       dev.close();
       info.rects = rects;
     }
-    let best = 0;
-    for (const [x0, y0, x1, y1] of info.rects)
-      if (y0 >= top - 1 && y1 <= limit && y1 - y0 < 0.7 * info.h && x1 - x0 > 2) best = Math.max(best, y1);
-    return best;
+    return info;
   }
 
   /** Text of the lines whose middle lies in [y0, y1]. */

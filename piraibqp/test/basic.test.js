@@ -78,7 +78,7 @@ test("composer writes paper + separate key", async () => {
   fs.writeFileSync(src, await pdf([[[44, 100, "1."], [70, 100, "A question. [2]"]]]));
   const outs = await build(
     [{ label: "Test Q1", marks: 2, regions: [{ file: src, page: 0, y0: 90, y1: 120 }], answer: [{ file: src, page: 0, y0: 90, y1: 120 }], answerHeader: null }],
-    { title: "T", outDir: dir, answerKey: "separate", space: "per_mark" },
+    { title: "T", outDir: dir, answerKey: "separate", space: "lines" },
   );
   assert.equal(outs.length, 2);
   for (const f of outs) assert.ok((await PDFDocument.load(fs.readFileSync(f))).getPageCount() >= 1);

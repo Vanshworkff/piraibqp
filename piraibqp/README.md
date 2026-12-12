@@ -1,10 +1,12 @@
 # piraibqp
 
-Build IB practice papers from **real past-paper questions**, in a few keystrokes:
+Build IB practice papers from **real past-paper questions**, in a few keystrokes, or add exam-style writing
+space to PDFs you already have:
 
 ```
 ┌   piraibqp
-│  Hello! Let's build a practice paper from real IB past-paper questions.
+│  Hello! Build a practice paper from real IB past-paper questions, or add writing space to your own PDFs.
+◇  What would you like to do?   Build a practice paper
 ◇  Subject      Biology
 ◇  Level        SL + HL
 ◇  Topics / subtopics   A Unity and diversity, C1.3 Photosynthesis
@@ -38,14 +40,32 @@ downloads a small headless Chrome (about 90 MB) the first time it needs one, int
 survives upgrades. `piraibqp setup` does that ahead of time.
 
 ## Use
-Type to filter, `↑↓` to move, `space` to select, `enter` to confirm, `ctrl+c` to quit.
+Type to filter, `↑↓` to move, `space` to select, `enter` to confirm, `?` (on the first menu) for settings,
+`ctrl+c` to quit. The first menu offers:
 
+- **Build a practice paper** (below)
+- **Add writing space to PDFs**: drag one or more PDFs, or a folder, into the terminal and press enter. Each numbered
+  question gets a box of dotted lines after it (2 lines per mark), saved next to the original as
+  `<name> (writing space).pdf`. Multiple-choice questions and questions that already have answer lines are left as they are.
+- **Settings**
+
+### Build a practice paper
 1. **Subject**: start typing. English-language subjects only.
 2. **Level**: HL, SL or SL + HL (HL-only subtopics are hidden for SL; duplicate SL/HL questions are dropped).
 3. **Topics / subtopics**: read from the latest English subject guide on the site. Selecting a topic selects all its subtopics.
 4. **Marks**: type the total you want. Questions are spread across the chosen subtopics.
 5. **Duration**: 2 minutes per mark is filled in; type another number to change it. It is printed on the cover.
 6. **Folder**: where the PDF goes. The answer key follows the questions in the same PDF.
+
+Questions put in a paper during the last 2 hours are not picked again while there are others, so building twice in a
+row gives a different paper.
+
+### Settings (`?`)
+- **Save papers to**: the default folder.
+- **Writing space**: on (default) or off. On adds a box of dotted lines after each written question, 2 lines per
+  mark, unless the question already has its own answer lines.
+- **Answer key**: after the questions, a separate PDF, or off.
+- **Clear cache**: deletes downloaded PDFs, extracted questions and topic lists (fetched again when needed).
 
 You don't pick years or papers: piraibqp uses the current syllabus's papers, newest session first, and downloads
 only as many as it needs to find enough matching questions. The first build of a subject takes a few minutes; later

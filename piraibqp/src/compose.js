@@ -2,7 +2,7 @@
 // optional ruled writing space, then the matching markscheme crops as the answer key.
 import fs from "node:fs";
 import path from "node:path";
-import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
+import { clip, endPath, PDFDocument, popGraphicsState, pushGraphicsState, rectangle, rgb, StandardFonts } from "pdf-lib";
 
 const PORTRAIT = [595.28, 841.89];
 const LANDSCAPE = [841.89, 595.28];
@@ -16,6 +16,14 @@ const ansi = (s) => String(s).replace(/[–—]/g, "-").replace(/[‘’]/g, "'"
 class Sources {
   constructor() {
     this.docs = new Map();
+    this.forms = new Map(); // output document -> embedded source pages
+  }
+  async embedded(out, file, page, sp, box) {
+    const k = `${file}#${page}`;
+    if (!this.forms.has(out)) this.forms.set(out, new Map());
+    const m = this.forms.get(out);
+    if (!m.has(k)) m.set(k, await out.embedPage(sp, { left: box.x, bottom: box.y, right: box.x + box.width, top: box.y + box.height }));
+    return m.get(k);
   }
   async get(file) {
     if (!this.docs.has(file)) this.docs.set(file, await PDFDocument.load(fs.readFileSync(file), { ignoreEncryption: true, updateMetadata: false }));
@@ -66,30 +74,39 @@ class Flow {
       scale *= avail / h;
       h = avail;
     }
-    const emb = await this.out.embedPage(g.sp, {
-      left: g.box.x + g.x0,
-      right: g.box.x + g.x1,
-      bottom: g.box.y + g.box.height - r.y1,
-      top: g.box.y + g.box.height - r.y0,
-    });
-    this.page.drawPage(emb, { x, y: this.size[1] - this.y - h, xScale: scale, yScale: scale });
+    // each source page is embedded once and drawn clipped, so a page cut into several questions
+    // is not copied into the output several times
+    const emb = await this.src.embedded(this.out, r.file, r.page, g.sp, g.box);
+    const H = this.size[1];
+    const w = (g.x1 - g.x0) * scale;
+    this.page.pushOperators(pushGraphicsState(), rectangle(x, H - this.y - h, w, h), clip(), endPath());
+    this.page.drawPage(emb, { x: x - g.x0 * scale, y: H - this.y - (g.box.height - r.y0) * scale, xScale: scale, yScale: scale });
+    this.page.pushOperators(popGraphicsState());
     return h;
   }
-  ruled(total, step = 22) {
-    while (total >= step * 0.8) {
-      const n = Math.floor(Math.min(total, this.bottom - this.y) / step);
-      if (n <= 0) {
+  /**
+   * Writing space like an exam booklet: a ruled box of dotted lines, split over pages when it is long.
+   * lines: how many dotted lines (2 per mark).
+   */
+  writingBox(lines) {
+    const PITCH = 24, TOP = 20, BOTTOM = 28;
+    while (lines > 0) {
+      let fit = Math.floor((this.bottom - this.y - TOP - BOTTOM) / PITCH);
+      if (fit < Math.min(2, lines)) {
         this.newPage();
         continue;
       }
+      const n = Math.min(fit, lines);
+      const h = TOP + n * PITCH + BOTTOM;
+      const top = this.size[1] - this.y;
+      this.page.drawRectangle({ x: M, y: top - h, width: this.size[0] - 2 * M, height: h, borderColor: rgb(0.25, 0.25, 0.25), borderWidth: 0.8 });
       for (let i = 0; i < n; i++) {
-        const yy = this.size[1] - (this.y + (i + 1) * step - 6);
-        this.page.drawLine({ start: { x: M + 4, y: yy }, end: { x: this.size[0] - M - 4, y: yy }, thickness: 0.5, color: rgb(0.65, 0.65, 0.65), dashArray: [1, 2] });
+        const yy = top - TOP - (i + 1) * PITCH + 6;
+        this.page.drawLine({ start: { x: M + 30, y: yy }, end: { x: this.size[0] - M - 30, y: yy }, thickness: 1.1, color: rgb(0.1, 0.1, 0.1), dashArray: [0.01, 5.2], lineCap: 1 });
       }
-      this.y += n * step;
-      total -= n * step;
+      this.y += h + 6;
+      lines -= n;
     }
-    this.y += 6;
   }
 }
 
@@ -101,7 +118,9 @@ function fit(font, str, size, min, width) {
   return { s, size };
 }
 
-const spaceFor = (it, o) => (o.space === "fixed" ? 120 : o.space === "per_mark" && it.marks ? it.marks * 22 : 0);
+/** Dotted lines after a question: 2 per mark (3 marks if unknown); none for multiple choice, questions that
+ *  already have answer lines, or when off. */
+const linesFor = (it, o) => (o.space && o.space !== "none" && !it.mcq && !it.lined ? 2 * (it.marks || 3) : 0);
 const marksText = (m) => (m ? `  ·  [${m} mark${m === 1 ? "" : "s"}]` : "");
 
 function cover(out, items, o, fonts) {
@@ -132,14 +151,15 @@ async function questions(out, items, o, src, fonts) {
   const flow = new Flow(out, PORTRAIT, src, fonts);
   for (const [n, it] of items.entries()) {
     if (!it.regions.length) continue;
-    flow.ensure(CAP_H + (await flow.heightOf(it.regions[0])));
-    flow.caption(`Q${n + 1}  ·  ${it.label}${marksText(it.marks)}`);
+    const cap = o.captions === false ? 0 : CAP_H;
+    flow.ensure(cap + (await flow.heightOf(it.regions[0])));
+    if (cap) flow.caption(`Q${n + 1}  ·  ${it.label}${marksText(it.marks)}`);
     for (const r of it.regions) {
       flow.ensure(await flow.heightOf(r));
       flow.y += (await flow.stamp(r)) + 4;
     }
-    const space = spaceFor(it, o);
-    if (space) flow.ruled(space);
+    const lines = linesFor(it, o);
+    if (lines) flow.writingBox(lines);
     flow.y += 10;
   }
 }
@@ -240,13 +260,14 @@ async function newDoc(title) {
 
 /**
  * items: [{label, marks, regions:[{file,page,y0,y1}], answer:[{file,page,y0,y1,cell?,x0?,x1?}], answerHeader}]
- * o: {title, subtitle, outDir, answerKey: appended|separate|none, space: none|per_mark|fixed, cover}
+ * o: {title, subtitle, outDir, answerKey: appended|separate|none, space: none|lines, cover, captions, file}
  */
 export async function build(items, o) {
   fs.mkdirSync(o.outDir, { recursive: true });
   const stamp = new Date().toISOString().slice(0, 16).replace(/[-:]/g, "").replace("T", "-");
-  let base = path.join(o.outDir, `${slug(o.title)}_${stamp}`);
-  for (let k = 2; fs.existsSync(`${base}.pdf`); k++) base = path.join(o.outDir, `${slug(o.title)}_${stamp}_${k}`);
+  const name = o.file || `${slug(o.title)}_${stamp}`; // o.file: an exact output name (without .pdf)
+  let base = path.join(o.outDir, name);
+  for (let k = 2; fs.existsSync(`${base}.pdf`); k++) base = path.join(o.outDir, `${name} ${k}`);
   const src = new Sources();
   const outs = [];
   const { out, fonts } = await newDoc(o.title);
