@@ -23,8 +23,11 @@ function ask(value) {
   return value;
 }
 
+let current = null; // the spinner/progress bar on screen, for browser-download messages
+
 async function step(label, fn, done) {
   const s = p.spinner();
+  current = s;
   s.start(label);
   try {
     const r = await fn(s);
@@ -84,6 +87,7 @@ function openFile(file) {
 async function flow() {
   const cfg = settings();
   const lib = new Library();
+  lib.onBrowserDownload = (f) => current?.message(`Downloading headless Chrome, one time only (${Math.round(f * 100)}%)`);
   console.log();
   p.intro(`${bold(" piraibqp ")} ${dim(`v${VERSION}`)}`);
   p.log.message(`Hello! Let's build a practice paper from real IB past-paper questions.\n${dim("Type to filter · ↑↓ move · space select · enter confirm · ctrl+c quit")}`);
@@ -189,6 +193,7 @@ async function flow() {
     const missing = papers.flatMap((e) => [e, e.ms].filter(Boolean)).filter((e) => !lib.extracted(e.slug)).length;
     if (missing) {
       const bar = p.progress({ style: "heavy", max: missing, size: 28 });
+      current = bar;
       bar.start(`Fetching ${missing} PDFs (first time only)`);
       let last = 0;
       const res = await lib.prepare(papers, (done, total, title) => {
@@ -312,7 +317,7 @@ function help() {
   piraibqp refresh      re-read the subject list and guides from the site
   piraibqp cache        show the PDF cache;  piraibqp cache clear  empties it
   piraibqp where        show where piraibqp keeps its index and cache
-  piraibqp setup        (re)download the small headless Chrome piraibqp reads the site with
+  piraibqp setup        check for a browser; download the small headless Chrome if none (--force to redo)
   piraibqp --version
 
 Site: ${BASE}   (set PIRAIBQP_SITE to change)    Data: PIRAIBQP_HOME or the package's data folder`);
@@ -324,9 +329,20 @@ export async function main(argv) {
   if (cmd === "--help" || cmd === "-h" || cmd === "help") return help();
   if (cmd === "where") return console.log(dataDir());
   if (cmd === "setup") {
-    const { installBrowser } = await import("./site.js");
-    process.exitCode = await installBrowser();
-    return;
+    const { cachedShell, downloadShell, shellInfo, systemBrowsers } = await import("./browser.js");
+    const sys = systemBrowsers();
+    const have = cachedShell();
+    if (arg !== "--force") {
+      if (have) return console.log(`Headless Chrome ready: ${have}`);
+      if (sys.length) return console.log(`Nothing to download: piraibqp will use ${sys[0]}`);
+    }
+    process.stdout.write(`Downloading headless Chrome ${shellInfo().build} into ${shellInfo().dir} ... `);
+    let shown = -1;
+    const exe = await downloadShell((f) => {
+      const pct = Math.floor(f * 10) * 10;
+      if (pct !== shown) process.stdout.write(`${(shown = pct)}% `);
+    });
+    return console.log(`\nReady: ${exe}`);
   }
   if (cmd === "cache") {
     const lib = new Library();

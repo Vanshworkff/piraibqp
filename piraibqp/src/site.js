@@ -1,17 +1,11 @@
 // Reads the document site with a real, honestly identified headless Chrome (puppeteer).
 // Listing pages are read once and cached; a PDF is fetched only when a build needs it, one at a
 // time with a pause. No stealth and no challenge solving: a verification page stops the run.
-import { spawn } from "node:child_process";
 import fs from "node:fs";
-import { createRequire } from "node:module";
 import path from "node:path";
+import puppeteer from "puppeteer-core";
+import { cachedShell, downloadShell, systemBrowsers } from "./browser.js";
 import { PKG_DIR } from "./paths.js";
-
-// The headless Chrome that `npm install` put inside this package (see .puppeteerrc.cjs).
-export const BROWSER_CACHE = path.join(PKG_DIR, ".cache", "puppeteer");
-// Use it when present; otherwise puppeteer's own default cache (e.g. when npm hoisted puppeteer).
-if (!process.env.PUPPETEER_CACHE_DIR && fs.existsSync(BROWSER_CACHE)) process.env.PUPPETEER_CACHE_DIR = BROWSER_CACHE;
-const { default: puppeteer } = await import("puppeteer");
 
 export const BASE = (process.env.PIRAIBQP_SITE || "https://dl.ibdocs.re").replace(/\/$/, "");
 const VERSION = JSON.parse(fs.readFileSync(path.join(PKG_DIR, "package.json"), "utf8")).version;
@@ -19,21 +13,6 @@ const UA = `piraibqp/${VERSION} (personal study tool)`;
 const DELAY_MS = 1200;
 
 export class SiteError extends Error {}
-
-/** Download puppeteer's matching chrome-headless-shell into the package (or puppeteer's default cache). */
-export function installBrowser({ quiet = false } = {}) {
-  process.env.PUPPETEER_CACHE_DIR ||= BROWSER_CACHE;
-  const pkg = createRequire(import.meta.url).resolve("puppeteer/package.json");
-  const cli = path.join(path.dirname(pkg), "lib", "puppeteer", "node", "cli.js");
-  const run = spawn(process.execPath, [cli, "browsers", "install", "chrome-headless-shell"], {
-    stdio: quiet ? "ignore" : "inherit",
-    env: { ...process.env },
-  });
-  return new Promise((res) => {
-    run.on("error", () => res(1));
-    run.on("exit", (code) => res(code ?? 1));
-  });
-}
 
 const ROW = /<a class="file-row" href="([^"]+)">([\s\S]*?)<\/a>/g;
 const unescape = (s) =>
@@ -63,28 +42,27 @@ export function sessionOf(raw) {
 }
 
 export class Site {
-  async open() {
-    const opts = { headless: "shell", args: ["--no-first-run"] };
-    const attempts = [
-      () => puppeteer.launch(opts),
-      () => puppeteer.launch({ ...opts, headless: true, channel: "chrome" }),
-      async () => {
-        // the install step's browser download did not happen (e.g. --ignore-scripts): fetch it now, once
-        process.stderr.write("Downloading the headless Chrome piraibqp needs (one time, ~100 MB)...\n");
-        if ((await installBrowser({ quiet: true })) !== 0) throw new Error("browser download failed");
-        return puppeteer.launch(opts);
-      },
-    ];
-    let first;
-    for (const attempt of attempts) {
+  /** onDownload(fraction) is called while the one-time headless Chrome download runs. */
+  async open({ onDownload } = {}) {
+    const args = ["--no-first-run", "--no-default-browser-check"];
+    const tried = [];
+    const candidates = [cachedShell(), ...systemBrowsers()].filter(Boolean);
+    for (const executablePath of candidates) {
       try {
-        this.browser = await attempt();
+        this.browser = await puppeteer.launch({ executablePath, headless: true, args });
         return this;
       } catch (e) {
-        first ||= e;
+        tried.push(`${path.basename(executablePath)}: ${String(e.message).split("\n")[0]}`);
       }
     }
-    throw new SiteError(`No browser available: ${String(first?.message || first).split("\n")[0]}. Check your internet connection and run "piraibqp setup".`);
+    try {
+      const executablePath = await downloadShell(onDownload);
+      this.browser = await puppeteer.launch({ executablePath, headless: true, args });
+      return this;
+    } catch (e) {
+      tried.push(`headless Chrome download: ${String(e.message).split("\n")[0]}`);
+    }
+    throw new SiteError(`Could not start a browser to read the site.\n  ${tried.join("\n  ")}\nCheck your internet connection, or install Google Chrome, then try again.`);
   }
 
   async close() {

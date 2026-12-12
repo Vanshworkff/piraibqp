@@ -23,13 +23,17 @@ sub-parts intact). Nothing is generated or reworded. The answer key is the match
 
 ## Install
 
-Needs Node.js 20 or newer. Everything else (PDF engine, headless Chrome) comes with the package.
+Needs Node.js 20 or newer. Everything else comes with the package or is fetched automatically on first use.
 
 ```bash
-npm install -g piraibqp     # installs the `piraibqp` command and its own small headless Chrome (~200 MB)
+npm install -g piraibqp     # a few seconds: no browser download at install time
 piraibqp
 ```
-Or without installing: `npx piraibqp`. If the browser download was skipped (e.g. `--ignore-scripts`), run `piraibqp setup`.
+Or without installing: `npx piraibqp`.
+
+To read the site piraibqp uses the Google Chrome, Edge or Chromium already on your computer. If there is none, it
+downloads a small headless Chrome (about 90 MB) the first time it needs one, into your user cache folder, where it
+survives upgrades. `piraibqp setup` does that ahead of time.
 
 ## Use
 Type to filter, `↑↓` to move, `space` to select, `enter` to confirm, `ctrl+c` to quit.
@@ -77,4 +81,4 @@ node bin/piraibqp.js
 AGPL-3.0-or-later (piraibqp uses MuPDF, which is AGPL).
 
 Dependencies: `@clack/prompts` (prompts), `mupdf` (PDF text/geometry, AGPL), `pdf-lib` (composition),
-`puppeteer` (headless Chrome, downloaded into `.cache/` inside the package).
+`puppeteer-core` + `@puppeteer/browsers` (drive Chrome; download the headless build only when needed).

@@ -38,7 +38,7 @@ export class Library {
   }
 
   async browser() {
-    if (!this.site) this.site = await new Site().open();
+    if (!this.site) this.site = await new Site().open({ onDownload: this.onBrowserDownload });
     return this.site;
   }
 
