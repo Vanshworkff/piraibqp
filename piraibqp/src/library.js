@@ -14,6 +14,8 @@ import { SAFE_SLUG, Site } from "./site.js";
 import { parseGuide } from "./syllabus.js";
 
 const DAY = 864e5;
+const TOPIC_DAYS = 30; // a subject's topics/subtopics (from its guide)
+const LIST_DAYS = 30; // a subject's list of papers (new sessions appear twice a year; "Clear cache" re-reads)
 const EXTRACT_VERSION = 3;
 const INDEX_VERSION = 3;
 const LANGUAGE_COURSE = / (A Literature|A Language and Literature|A1|A2|B|ab initio)$/i;
@@ -38,7 +40,7 @@ export class Library {
   }
 
   async browser() {
-    if (!this.site) this.site = await new Site().open({ onDownload: this.onBrowserDownload });
+    if (!this.site) this.site = new Site();
     return this.site;
   }
 
@@ -62,8 +64,8 @@ export class Library {
   async listing(subject, { refresh = false } = {}) {
     const file = sub("index", "subjects", `${fileId(subject.slug)}.json`);
     let idx = readJSON(file, null);
-    if (refresh || !fresh(idx, 1) || idx.v !== INDEX_VERSION) {
-      let entries = idx?.raw && !refresh && fresh(idx, 1) ? idx.raw : null;
+    if (refresh || !fresh(idx, LIST_DAYS) || idx.v !== INDEX_VERSION) {
+      let entries = idx?.raw && !refresh && fresh(idx, LIST_DAYS) ? idx.raw : null;
       if (!entries) {
         try {
           entries = await (await this.browser()).listing(subject.slug);
@@ -72,7 +74,7 @@ export class Library {
           entries = idx.raw; // offline or site busy: use the last list
         }
       }
-      idx = { v: INDEX_VERSION, synced: idx?.raw && !refresh && fresh(idx, 1) ? idx.synced : Date.now(), raw: entries,
+      idx = { v: INDEX_VERSION, synced: idx?.raw && !refresh && fresh(idx, LIST_DAYS) ? idx.synced : Date.now(), raw: entries,
         entries: entries.map((e) => ({ ...e, meta: metaFromTitle(e.title) })) };
       writeJSON(file, idx);
     }
@@ -93,7 +95,7 @@ export class Library {
   async syllabus(subject, { refresh = false, maxYear = 9999 } = {}) {
     const file = sub("index", "syllabus", `${fileId(subject.slug)}.json`);
     const old = readJSON(file, null);
-    if (old?.synced && !refresh && fresh(old, 1)) return old; // topic index: re-read once a day
+    if (old?.synced && !refresh && fresh(old, TOPIC_DAYS)) return old; // topic index: re-read monthly
     let guide, bytes;
     try {
       guide = await this.latestGuide(subject.name, maxYear, refresh || !!old);
@@ -113,7 +115,7 @@ export class Library {
   async latestGuide(subjectName, maxYear = 9999, refresh = false) {
     const file = sub("index", "guides", `${subjectName.replace(/[^A-Za-z0-9]+/g, "_")}.json`);
     let idx = readJSON(file, null);
-    if (refresh || !fresh(idx, 1)) {
+    if (refresh || !fresh(idx, TOPIC_DAYS)) {
       idx = { synced: Date.now(), list: await (await this.browser()).guidesFor(subjectName) };
       writeJSON(file, idx);
     }
@@ -190,28 +192,37 @@ export class Library {
     return out;
   }
 
-  /** Make sure papers + markschemes are extracted. progress(done, total, title). */
-  async prepare(papers, progress = () => {}) {
-    const todo = papers.flatMap((p) => [p, p.ms].filter(Boolean)).filter((e) => !this.extracted(e.slug));
+  /**
+   * Make sure these documents are extracted (downloading the ones not cached), two at a time.
+   * entries: papers or markscheme entries. progress(done, total).
+   */
+  async prepare(entries, progress = () => {}) {
+    const todo = [...new Map(entries.filter(Boolean).filter((e) => !this.extracted(e.slug)).map((e) => [e.slug, e])).values()];
     let done = 0;
     const failed = [];
-    for (const e of todo) {
-      progress(done, todo.length, e.title);
-      try {
-        await this.extract(e);
-      } catch (err) {
-        if (err?.constructor?.name === "SiteError") throw err;
-        failed.push({ title: e.title, error: String(err.message || err).split("\n")[0] });
+    let stop = null;
+    const worker = async () => {
+      while (todo.length && !stop) {
+        const e = todo.shift();
+        try {
+          await this.extract(e);
+        } catch (err) {
+          if (err?.constructor?.name === "SiteError") stop = err;
+          else failed.push({ title: e.title, error: String(err.message || err).split("\n")[0] });
+        }
+        progress(++done, done + todo.length);
       }
-      done++;
-    }
-    progress(done, todo.length, "");
+    };
+    const total = todo.length;
+    await Promise.all([worker(), worker()]);
+    if (stop) throw stop;
     this.trimCache();
-    return { fetched: todo.length - failed.length, failed };
+    return { fetched: total - failed.length, failed };
   }
 
   /** All questions of the given papers, tagged with syllabus subtopics. */
-  questions(papers, syllabus) {
+  /** topicsOf: optional Map(question id -> subtopics) reused between calls (classifying is the slow part). */
+  questions(papers, syllabus, topicsOf = new Map()) {
     const out = [];
     // SL papers can only be about SL content: never tag them with HL-only subtopics
     const slCodes = syllabus ? new Set(syllabus.themes.flatMap((t) => t.subs).filter((s) => !s.hl).map((s) => s.code)) : null;
@@ -224,6 +235,7 @@ export class Library {
         const answer = ms ? (ms.cells?.[q.label] ? [{ ...ms.cells[q.label], cell: true }] : ms.rows?.[q.label] || []) : [];
         out.push({
           id: `${p.slug}#${q.label}`,
+          mcq: mcq || !!answer[0]?.cell,
           paper: p,
           label: q.label,
           marks: q.marks ?? (mcq ? 1 : null),
@@ -231,7 +243,7 @@ export class Library {
           text: q.text,
           answer,
           answerHeader: ms?.header && answer.length && !answer[0].cell ? ms.header : null,
-          topics: syllabus ? classify(syllabus.model, q.text, p.meta.level === "SL" ? slCodes : null) : [],
+          topics: topicsOf.get(`${p.slug}#${q.label}`) ?? topicsOf.set(`${p.slug}#${q.label}`, syllabus ? classify(syllabus.model, q.text, p.meta.level === "SL" ? slCodes : null) : []).get(`${p.slug}#${q.label}`),
         });
       }
     }

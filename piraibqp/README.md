@@ -9,12 +9,13 @@ space to PDFs you already have:
 ◇  What would you like to do?   Build a practice paper
 ◇  Subject      Biology
 ◇  Level        SL + HL
-◇  Topics / subtopics   A Unity and diversity, C1.3 Photosynthesis
+◇  Topics       A  Unity and diversity
+◇  Subtopics    All subtopics of A
 ◇  How many marks?      30
 ◇  Duration in minutes  60
 ◇  Save to folder       ~/Documents/IB practice papers
-◇  Found 52 matching questions (118 marks)
-◇  Built 10 questions · 30 marks
+◇  Found 20 matching questions (69 marks)
+◇  Built 16 questions · 30 marks          → BIO HL A 30m 12-12.pdf
 └  Good luck!
 ```
 
@@ -35,9 +36,20 @@ Or run it without installing: `npx piraibqp`.
 `npm i piraibqp` **without `-g`** only adds it to the current folder's `node_modules`, so typing `piraibqp`
 gives "command not found". Use `-g`, or run `npx piraibqp` (from that folder it uses the local copy).
 
-To read the site piraibqp uses the Google Chrome, Edge or Chromium already on your computer. If there is none, it
-downloads a small headless Chrome (about 90 MB) the first time it needs one, into your user cache folder, where it
-survives upgrades. `piraibqp setup` does that ahead of time.
+No browser is needed: piraibqp reads the site over plain HTTPS. (Versions up to 0.4 used a headless Chrome; 0.5
+deletes the copy they downloaded.)
+
+### Updates
+Once a day, when it starts, piraibqp asks GitHub whether there is a newer release (a GitHub release cannot reach out
+to installed copies, so the app checks instead). If there is, it shows what changed and offers to update:
+
+- **npm `-g` install**: runs `npm install -g piraibqp@<new version>` for you.
+- **Installer copies**: downloads the new app files from the release, checks them against the release's
+  `SHA256SUMS.txt`, and switches to them the next time you start piraibqp. Your settings and cache are kept.
+  If the install folder is not writable (for example `/opt` on Linux), it tells you which file to download instead.
+- **npx**: always runs the newest version already.
+
+Turn it off in Settings, or with `PIRAIBQP_NO_UPDATE_CHECK=1`. `piraibqp update` checks right away.
 
 ### Without Node.js: installers
 The [GitHub releases](https://github.com/hxous11/piraibqp/releases) have standalone installers that bring their own
@@ -53,6 +65,10 @@ runtime:
 Each installs a `piraibqp` folder with a `README.txt` on how to use it. Maintainers build them on a Mac with
 `node packaging/build.mjs` (the Windows installer needs NSIS: `brew install makensis`); output goes to `packaging/dist/`.
 
+**Releasing**: bump the version, `npm publish`, run the build, then create a GitHub release tagged `v<version>` and
+upload everything in `packaging/dist/`, including `piraibqp-<version>-app.tar.gz` and `SHA256SUMS.txt` (installed
+copies update themselves from those two).
+
 ## Use
 Type to filter, `↑↓` to move, `space` to select, `enter` to confirm, `?` (on the first menu) for settings,
 `ctrl+c` to quit. The first menu offers:
@@ -60,53 +76,64 @@ Type to filter, `↑↓` to move, `space` to select, `enter` to confirm, `?` (on
 - **Build a practice paper** (below)
 - **Add writing space to PDFs**: drag one or more PDFs, or a folder, into the terminal and press enter. Each numbered
   question gets a box of dotted lines after it (2 lines per mark), saved next to the original as
-  `<name> (writing space).pdf`. Multiple-choice questions and questions that already have answer lines are left as they are.
+  `<name> (lines).pdf`. Multiple-choice questions and questions that already have answer lines are left as they are.
 - **Settings**
 
 ### Build a practice paper
 1. **Subject**: start typing. English-language subjects only.
 2. **Level**: HL, SL or SL + HL (HL-only subtopics are hidden for SL; duplicate SL/HL questions are dropped).
-3. **Topics / subtopics**: read from the latest English subject guide on the site. Selecting a topic selects all its subtopics.
-4. **Marks**: type the total you want. Questions are spread across the chosen subtopics.
-5. **Duration**: 2 minutes per mark is filled in; type another number to change it. It is printed on the cover.
-6. **Folder**: where the PDF goes. The answer key follows the questions in the same PDF.
+3. **Topics**: the guide's topics or themes (e.g. *A Unity and diversity*, *Topic 1 Number and algebra*), read from
+   the latest English subject guide. Then **Subtopics**: take all of them, or choose individual ones (A1.1, SL 1.2, ...).
+4. **Marks**: the total you want, up to 150. Questions are spread across the chosen subtopics.
+5. **Duration**: 2 minutes per mark is filled in; type another number to change it.
+6. **Folder**: where the PDF goes.
 
-Questions put in a paper during the last 2 hours are not picked again while there are others, so building twice in a
+piraibqp starts finding questions while you answer steps 4–6, and shows a green progress bar while it works.
+
+**The paper**: page 1 starts with a short header (title; marks · minutes · questions · date; topics; a Name line),
+then the questions, each with a small caption like `N25 P1B TZ1 Q1 · A1.2 · [8 marks]` (session, paper, time zone,
+original number, subtopic). The answer key starts on a new page. The last page lists the **sources**: every paper used,
+which questions came from it, and links to the paper and its markscheme on the site.
+File names are short: `BIO HL A 30m 12-12.pdf`, `MAA SL 1.2-1.7 40m 12-12.pdf` (subject, level, topics, marks,
+day-month; a number is added if the name is taken).
+
+Questions put in a paper during the last 3 days are not picked again while there are others, so building twice in a
 row gives a different paper.
 
 ### Settings (`?`)
 - **Save papers to**: the default folder.
 - **Writing space**: on (default) or off. On adds a box of dotted lines after each written question, 2 lines per
   mark, unless the question already has its own answer lines.
-- **Answer key**: after the questions, a separate PDF, or off.
-- **Clear cache**: deletes downloaded PDFs, extracted questions and topic lists (fetched again when needed).
+- **Answer key**: after the questions, a separate PDF, or off. Markschemes are downloaded only for the papers the
+  chosen questions come from, and not at all when the key is off.
+- **Check for updates**: on (default) or off.
+- **Clear cache**: deletes downloaded PDFs, extracted questions, topic lists and the 3-day question history.
 
 You don't pick years or papers: piraibqp uses the current syllabus's papers, newest session first, and downloads
-only as many as it needs to find enough matching questions. The first build of a subject takes a few minutes; later
-ones reuse what was downloaded.
+only as many as it needs to find enough matching questions (two at a time). The first build of a subject takes a
+minute or two; later ones reuse what was downloaded.
 
 ### Subjects
 Topic lists are read from each subject's guide. They work for the current **Biology, Chemistry, Physics and
 Mathematics: analysis and approaches** guides; for other subjects the topic step is skipped and questions come from all
 topics. Scanned papers without a text layer cannot be cut into questions and are left out.
 
-Other commands: `piraibqp refresh` (re-read the site's subject list and guides), `piraibqp cache [clear]`, `piraibqp where`, `piraibqp setup`.
+Other commands: `piraibqp refresh` (re-read the site's subject list and guides), `piraibqp cache [clear]`, `piraibqp where`, `piraibqp update`.
 
 ## Troubleshooting
 - **"command not found"** after `npm i piraibqp`: install with `-g`, or use `npx piraibqp` (see Install).
 - **"Could not load a page ... after 3 tries"**: the site did not answer (offline, or it is busy). Try again later.
-  piraibqp waits between pages, retries, and restarts its browser if it crashes (if your Chrome keeps closing, it
-  switches to its own headless Chrome).
+  piraibqp paces its requests and retries each one three times.
 - **"is showing a verification page"**: the site is behind a bot check, which piraibqp does not get past. Use the
   default site or another one with `PIRAIBQP_SITE`.
 - **Stale or odd results**: `piraibqp refresh` re-reads the site; `piraibqp cache clear` empties the PDF cache.
 - **Anything else**: run with `DEBUG=1 piraibqp` and open an issue with the output.
 
 ## How it works
-- **Site** (`src/site.js`): `https://dl.ibdocs.re` by default (`PIRAIBQP_SITE` to change), read with a headless Chrome that
-  identifies itself as `piraibqp/<version> (personal study tool)`, one page at a time with a pause. It does not solve
+- **Site** (`src/site.js`): `https://dl.ibdocs.re` by default (`PIRAIBQP_SITE` to change), read over plain HTTPS
+  as `piraibqp/<version> (personal study tool)`, at most two downloads at a time with a pause between requests. It does not solve
   verification/CAPTCHA pages; if a site shows one, piraibqp stops and says so.
-- **Index**: subject lists, document listings and the parsed syllabus are cached as JSON (subjects 14 days; a subject's topics and paper list 24 hours).
+- **Index**: subject lists, document listings and the parsed syllabus are cached as JSON (subjects 14 days; a subject's topics and paper list 30 days).
   English documents only (German/Spanish/... versions are skipped).
 - **PDFs** are downloaded only when needed, the first time. Extracted questions are kept (small JSON);
   the PDFs themselves are a cache capped at 200 MB and are fetched again when a build needs a trimmed one.
@@ -115,7 +142,8 @@ Other commands: `piraibqp refresh` (re-read the site's subject list and guides),
 - **Topics** (`src/syllabus.js`, `src/classify.js`): subtopic headings and their guide text are read from the guide PDF;
   each question is tagged with the subtopic whose guide wording it matches best (TF-IDF, deterministic, no AI).
   Works for the current Biology, Chemistry, Physics and Maths guides; for guides it cannot read, the topic step is skipped.
-- **Composer** (`src/compose.js`): pdf-lib places the crops on A4 with captions, optional ruled space, then the key.
+- **Composer** (`src/compose.js`): pdf-lib places the crops on A4 with captions, optional writing space, then the key and
+  the sources page (with link annotations).
 
 Data lives in the package's `data/` folder (or `PIRAIBQP_HOME`, or your OS app-data folder if that is not writable).
 
@@ -123,7 +151,6 @@ Data lives in the package's `data/` folder (or `PIRAIBQP_HOME`, or your OS app-d
 - Topic tagging is keyword based: most questions land in the right subtopic, some (multi-topic or very short ones)
   do not. Check the subtopic shown in each caption.
 - Papers without a markscheme on the site get "Markscheme not available" in the key.
-- Older-syllabus papers are tagged against the latest guide; choose "Latest syllabus" for a clean match.
 
 ## Development
 ```bash
@@ -134,5 +161,4 @@ node bin/piraibqp.js
 ## License
 AGPL-3.0-or-later (piraibqp uses MuPDF, which is AGPL).
 
-Dependencies: `@clack/prompts` (prompts), `mupdf` (PDF text/geometry, AGPL), `pdf-lib` (composition),
-`puppeteer-core` + `@puppeteer/browsers` (drive Chrome; download the headless build only when needed).
+Dependencies: `@clack/prompts` (prompts), `mupdf` (PDF text/geometry, AGPL), `pdf-lib` (composition).

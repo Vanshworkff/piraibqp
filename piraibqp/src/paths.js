@@ -1,5 +1,6 @@
 // Where piraibqp keeps its index, cached PDFs and settings.
-// PIRAIBQP_HOME wins; otherwise <package>/data when writable (what a normal npm install gives),
+// PIRAIBQP_HOME wins; otherwise <package>/data when writable (what a normal npm install gives), or for
+// the standalone installers <install folder>/data (outside app/, so updates that replace app/ keep it);
 // falling back to the per-user data folder of the OS.
 import fs from "node:fs";
 import os from "node:os";
@@ -7,6 +8,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const PKG_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+/** Installed from a standalone installer: <folder>/runtime + <folder>/app (this package). */
+export const BUNDLE_DIR = fs.existsSync(path.join(PKG_DIR, "..", "runtime")) && path.basename(PKG_DIR) === "app" ? path.dirname(PKG_DIR) : null;
 
 function writable(dir) {
   try {
@@ -28,7 +31,8 @@ function osDataDir() {
 let cached;
 export function dataDir() {
   if (cached) return cached;
-  const candidates = [process.env.PIRAIBQP_HOME, path.join(PKG_DIR, "data"), osDataDir()].filter(Boolean);
+  const local = BUNDLE_DIR ? path.join(BUNDLE_DIR, "data") : path.join(PKG_DIR, "data");
+  const candidates = [process.env.PIRAIBQP_HOME, local, osDataDir()].filter(Boolean);
   cached = candidates.find(writable) || osDataDir();
   return cached;
 }
@@ -58,6 +62,7 @@ const DEFAULT_SETTINGS = {
   outDir: path.join(os.homedir(), "Documents", "IB practice papers"),
   answerKey: "appended",
   writingSpace: true, // boxed dotted lines after each written question, 2 per mark
+  checkUpdates: true, // look for a newer GitHub release once a day
   cacheMB: 200,
 };
 

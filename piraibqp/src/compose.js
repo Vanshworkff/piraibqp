@@ -2,12 +2,13 @@
 // optional ruled writing space, then the matching markscheme crops as the answer key.
 import fs from "node:fs";
 import path from "node:path";
-import { clip, endPath, PDFDocument, popGraphicsState, pushGraphicsState, rectangle, rgb, StandardFonts } from "pdf-lib";
+import { clip, endPath, PDFDocument, PDFString, popGraphicsState, pushGraphicsState, rectangle, rgb, StandardFonts } from "pdf-lib";
 
 const PORTRAIT = [595.28, 841.89];
 const LANDSCAPE = [841.89, 595.28];
 const M = 36;
-const CAP_H = 14;
+const CAP_H = 12;
+const LINK = rgb(0.1, 0.3, 0.75);
 const GRAY = rgb(0.45, 0.45, 0.45);
 
 /** pdf-lib's standard fonts only speak WinAnsi. */
@@ -66,10 +67,15 @@ class Flow {
   async heightOf(r) {
     return Math.min((await this.geometry(r)).h, this.bottom - (M + 4));
   }
+  /** Space left on this page, shrinking a region by up to 15% to keep it on the page. */
+  fitsShrunk(h) {
+    const left = this.bottom - this.y;
+    return this.page && h > left && left >= 0.85 * h;
+  }
   async stamp(r, x = M) {
     const g = await this.geometry(r);
     let { scale, h } = g;
-    const avail = this.bottom - (M + 4);
+    const avail = this.fitsShrunk(h) ? this.bottom - this.y : this.bottom - (M + 4);
     if (h > avail) {
       scale *= avail / h;
       h = avail;
@@ -89,7 +95,7 @@ class Flow {
    * lines: how many dotted lines (2 per mark).
    */
   writingBox(lines) {
-    const PITCH = 24, TOP = 20, BOTTOM = 28;
+    const PITCH = 22, TOP = 4, BOTTOM = 10;
     while (lines > 0) {
       let fit = Math.floor((this.bottom - this.y - TOP - BOTTOM) / PITCH);
       if (fit < Math.min(2, lines)) {
@@ -101,7 +107,7 @@ class Flow {
       const top = this.size[1] - this.y;
       this.page.drawRectangle({ x: M, y: top - h, width: this.size[0] - 2 * M, height: h, borderColor: rgb(0.25, 0.25, 0.25), borderWidth: 0.8 });
       for (let i = 0; i < n; i++) {
-        const yy = top - TOP - (i + 1) * PITCH + 6;
+        const yy = top - TOP - (i + 1) * PITCH + 4;
         this.page.drawLine({ start: { x: M + 30, y: yy }, end: { x: this.size[0] - M - 30, y: yy }, thickness: 1.1, color: rgb(0.1, 0.1, 0.1), dashArray: [0.01, 5.2], lineCap: 1 });
       }
       this.y += h + 6;
@@ -123,44 +129,77 @@ function fit(font, str, size, min, width) {
 const linesFor = (it, o) => (o.space && o.space !== "none" && !it.mcq && !it.lined ? 2 * (it.marks || 3) : 0);
 const marksText = (m) => (m ? `  ·  [${m} mark${m === 1 ? "" : "s"}]` : "");
 
-function cover(out, items, o, fonts) {
-  let page = out.addPage(PORTRAIT);
-  const H = PORTRAIT[1];
-  const t = (p, s, x, y, size, bold, color = rgb(0, 0, 0)) => p.drawText(ansi(s), { x, y: H - y, size, font: bold ? fonts.bold : fonts.regular, color });
-  const head = fit(fonts.bold, o.title, 24, 14, PORTRAIT[0] - 2 * M - 20);
-  t(page, head.s, M + 10, 110, head.size, true);
-  const total = items.reduce((n, i) => n + (i.marks || 0), 0);
-  t(page, `${items.length} questions${total ? `  ·  ${total} marks` : ""}`, M + 10, 138, 11, false, GRAY);
-  if (o.subtitle) t(page, fit(fonts.regular, o.subtitle, 9, 9, PORTRAIT[0] - 2 * M - 20).s, M + 10, 156, 9, false, GRAY);
-  t(page, `Compiled ${new Date().toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" })}`, M + 10, o.subtitle ? 170 : 156, 9, false, GRAY);
-  let y = 210;
-  page.drawLine({ start: { x: M + 10, y: H - y + 14 }, end: { x: PORTRAIT[0] - M - 10, y: H - y + 14 }, thickness: 0.5, color: GRAY });
-  items.forEach((it, i) => {
-    if (y > H - 60) {
-      page = out.addPage(PORTRAIT);
-      y = M + 20;
-    }
-    t(page, `Q${i + 1}`, M + 10, y, 10, true);
-    t(page, it.label, M + 46, y, 10, false);
-    if (it.marks) t(page, `[${it.marks}]`, PORTRAIT[0] - M - 34, y, 10, false, GRAY);
-    y += 18;
-  });
+/** Page 1 header: title, "30 marks · 60 min · …", topics, a name line, then a rule. Returns its height. */
+function header(f, o) {
+  const W = f.size[0];
+  const head = fit(f.fonts.bold, o.title, 16, 11, W - 2 * M);
+  f.text(head.s, M, f.y + 14, head.size, true);
+  let y = f.y + 30;
+  for (const line of (o.header || []).filter(Boolean)) {
+    f.text(fit(f.fonts.regular, line, 9, 8, W - 2 * M).s, M, y, fit(f.fonts.regular, line, 9, 8, W - 2 * M).size, false, GRAY);
+    y += 12;
+  }
+  y += 8;
+  f.text("Name", M, y, 9, false, GRAY);
+  f.page.drawLine({ start: { x: M + 30, y: f.size[1] - y - 2 }, end: { x: M + 250, y: f.size[1] - y - 2 }, thickness: 0.5, color: GRAY });
+  y += 10;
+  f.page.drawLine({ start: { x: M, y: f.size[1] - y }, end: { x: W - M, y: f.size[1] - y }, thickness: 0.6, color: GRAY });
+  f.y = y + 8;
+}
+
+/** Last page: every paper used, with links to it and its markscheme on the site. */
+function sourcesPage(out, o, fonts) {
+  const flow = new Flow(out, PORTRAIT, null, fonts);
+  flow.newPage();
+  flow.text("Sources", M, flow.y + 14, 14, true);
+  flow.text("Questions are copied unchanged from these papers. Blue text is a link.", M, flow.y + 30, 8.5, false, GRAY);
+  flow.y += 44;
+  const link = (str, x, y, url) => {
+    const s = ansi(str);
+    flow.text(s, x, y, 9, false, LINK);
+    const w = fonts.regular.widthOfTextAtSize(s, 9);
+    const H = flow.size[1];
+    if (!/^https:\/\/[A-Za-z0-9.-]+\/documents\/[A-Za-z0-9._%-]+$/.test(url)) return w;
+    const annot = out.context.obj({
+      Type: "Annot", Subtype: "Link", Rect: [x, H - y - 3, x + w, H - y + 9], Border: [0, 0, 0],
+      A: { Type: "Action", S: "URI", URI: PDFString.of(url) },
+    });
+    flow.page.node.addAnnot(out.context.register(annot));
+    return w;
+  };
+  for (const s of o.sources) {
+    flow.ensure(32);
+    const qs = `Q${s.questions.join(", Q")}`;
+    const qw = fonts.regular.widthOfTextAtSize(ansi(qs), 9);
+    flow.text(fit(fonts.bold, `${s.title} · ${s.session}`, 9.5, 8, flow.size[0] - 2 * M - qw - 16).s, M, flow.y + 10, 9.5, true);
+    flow.text(qs, flow.size[0] - M - qw, flow.y + 10, 9, false, GRAY);
+    let x = M + 10;
+    x += link("paper", x, flow.y + 23, s.paperUrl) + 14;
+    if (s.msUrl) link("markscheme", x, flow.y + 23, s.msUrl);
+    flow.y += 32;
+  }
 }
 
 async function questions(out, items, o, src, fonts) {
   const flow = new Flow(out, PORTRAIT, src, fonts);
+  if (o.cover !== false) {
+    flow.newPage();
+    header(flow, o);
+  }
   for (const [n, it] of items.entries()) {
     if (!it.regions.length) continue;
     const cap = o.captions === false ? 0 : CAP_H;
-    flow.ensure(cap + (await flow.heightOf(it.regions[0])));
+    const h0 = await flow.heightOf(it.regions[0]);
+    if (!(flow.page && flow.bottom - flow.y - cap >= 0.85 * h0)) flow.ensure(cap + h0);
     if (cap) flow.caption(`Q${n + 1}  ·  ${it.label}${marksText(it.marks)}`);
     for (const r of it.regions) {
-      flow.ensure(await flow.heightOf(r));
+      const h = await flow.heightOf(r);
+      if (!flow.fitsShrunk(h)) flow.ensure(h);
       flow.y += (await flow.stamp(r)) + 4;
     }
     const lines = linesFor(it, o);
     if (lines) flow.writingBox(lines);
-    flow.y += 10;
+    flow.y += 6;
   }
 }
 
@@ -260,20 +299,21 @@ async function newDoc(title) {
 
 /**
  * items: [{label, marks, regions:[{file,page,y0,y1}], answer:[{file,page,y0,y1,cell?,x0?,x1?}], answerHeader}]
- * o: {title, subtitle, outDir, answerKey: appended|separate|none, space: none|lines, cover, captions, file}
+ * o: {title, header: [lines], outDir, answerKey: appended|separate|none, space: none|lines, cover (page-1 header),
+ *     captions, file (output name without .pdf), sources: [{title, session, paperUrl, msUrl, questions}]}
  */
 export async function build(items, o) {
   fs.mkdirSync(o.outDir, { recursive: true });
   const stamp = new Date().toISOString().slice(0, 16).replace(/[-:]/g, "").replace("T", "-");
-  const name = o.file || `${slug(o.title)}_${stamp}`; // o.file: an exact output name (without .pdf)
+  const name = (o.file || `${slug(o.title)}_${stamp}`).replace(/[\\/:*?"<>|\x00-\x1f]+/g, "-"); // o.file: an exact output name
   let base = path.join(o.outDir, name);
   for (let k = 2; fs.existsSync(`${base}.pdf`); k++) base = path.join(o.outDir, `${name} ${k}`);
   const src = new Sources();
   const outs = [];
   const { out, fonts } = await newDoc(o.title);
-  if (o.cover !== false) cover(out, items, o, fonts);
   await questions(out, items, o, src, fonts);
-  if (o.answerKey === "appended") await answerKey(out, items, o, src, fonts);
+  if (o.answerKey === "appended") await answerKey(out, items, o, src, fonts); // starts on a new page
+  if (o.sources?.length) sourcesPage(out, o, fonts);
   footers(out, o.title, fonts);
   fs.writeFileSync(`${base}.pdf`, await out.save());
   outs.push(`${base}.pdf`);
@@ -281,8 +321,8 @@ export async function build(items, o) {
     const k = await newDoc(`${o.title} (answer key)`);
     await answerKey(k.out, items, o, src, k.fonts);
     footers(k.out, `${o.title} (answer key)`, k.fonts);
-    fs.writeFileSync(`${base}_answer_key.pdf`, await k.out.save());
-    outs.push(`${base}_answer_key.pdf`);
+    fs.writeFileSync(`${base} key.pdf`, await k.out.save());
+    outs.push(`${base} key.pdf`);
   }
   return outs;
 }

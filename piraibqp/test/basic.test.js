@@ -101,3 +101,36 @@ test("PDF path comes from the page's contentUrl, on this site only", async () =>
   assert.equal(pdfPathOf('{"contentUrl":"https://evil.example/q/x.pdf"}'), null);
   assert.equal(pdfPathOf("<html>no data</html>"), null);
 });
+
+test("update: version compare and archive checks", async () => {
+  const { newer, installArchive } = await import("../src/update.js");
+  const { execFileSync } = await import("node:child_process");
+  const crypto = await import("node:crypto");
+  assert.ok(newer("0.10.0", "0.9.9") && newer("1.0.0", "0.9.9") && !newer("0.5.0", "0.5.0") && !newer("0.4.9", "0.5.0"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pq-upd-"));
+  try {
+    const make = (name, files) => {
+      const root = path.join(dir, `src-${name}`);
+      for (const [f, c] of Object.entries(files)) {
+        fs.mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+        fs.writeFileSync(path.join(root, f), c);
+      }
+      const tgz = path.join(dir, `${name}.tgz`);
+      execFileSync("tar", ["-czf", tgz, "-C", root, ...Object.keys(files).map((f) => f.split("/")[0]).filter((v, i, a) => a.indexOf(v) === i)]);
+      const buf = fs.readFileSync(tgz);
+      return [buf, crypto.createHash("sha256").update(buf).digest("hex")];
+    };
+    const sha = (b) => crypto.createHash("sha256").update(b).digest("hex");
+    const [good, goodSha] = make("good", { "app/package.json": '{"name":"piraibqp","version":"9.9.9"}', "app/bin/piraibqp.js": "" });
+    const bundle = path.join(dir, "bundle");
+    fs.mkdirSync(bundle);
+    installArchive(good, goodSha, "9.9.9", bundle);
+    assert.ok(fs.existsSync(path.join(bundle, "app.new", "bin", "piraibqp.js")));
+    assert.throws(() => installArchive(good, sha(Buffer.from("x")), "9.9.9", bundle), /checksum/);
+    assert.throws(() => installArchive(good, goodSha, "9.9.8", bundle), /expected version/);
+    const [evil, evilSha] = make("evil", { "app/package.json": "{}", "other/x.txt": "x" });
+    assert.throws(() => installArchive(evil, evilSha, "9.9.9", bundle), /unexpected files/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

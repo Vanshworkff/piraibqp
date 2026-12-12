@@ -1,6 +1,6 @@
 {
   "name": "piraibqp",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Build IB practice papers from real past-paper questions: pick subject, level and syllabus topics; get a printable PDF with the matching markscheme.",
   "keywords": [
     "ib",
@@ -42,9 +42,7 @@
   },
   "dependencies": {
     "@clack/prompts": "^1.9.0",
-    "@puppeteer/browsers": "^3.3.2",
     "mupdf": "^1.28.6",
-    "pdf-lib": "^1.17.1",
-    "puppeteer-core": "^26.1.0"
+    "pdf-lib": "^1.17.1"
   }
 }

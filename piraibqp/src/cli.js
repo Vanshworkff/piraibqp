@@ -11,6 +11,7 @@ import { openPdf, Pages } from "./pdf.js";
 import { Library, sessionKey, sessionYear } from "./library.js";
 import { dataDir, PKG_DIR, readJSON, saveSettings, settings, sub, writeJSON } from "./paths.js";
 import { BASE, SiteError } from "./site.js";
+import { applyUpdate, canSelfUpdate, checkForUpdate, manualHint } from "./update.js";
 
 const VERSION = readJSON(path.join(PKG_DIR, "package.json"), {}).version;
 const dim = (s) => `\x1b[2m${s}\x1b[22m`;
@@ -41,8 +42,49 @@ async function step(label, fn, done) {
   }
 }
 
-const shortPaper = (e) => `P${e.meta.paper || "?"}${e.meta.tz ? ` ${e.meta.tz}` : ""} ${e.meta.level || ""}`.trim();
-const shortSession = (s) => s.replace("November", "Nov");
+/** "N25 P1B TZ1" (+ " HL" when both levels are in the paper). */
+const shortRef = (e, withLevel) =>
+  [`${e.session.startsWith("Nov") ? "N" : "M"}${e.session.slice(-2)}`, `P${e.meta.paper || "?"}`, e.meta.tz, withLevel ? e.meta.level : null].filter(Boolean).join(" ");
+
+const MAX_MARKS = 150;
+const green = (s) => `\x1b[32m${s}\x1b[39m`;
+/** "Finding questions  ━━━━━━━━━━━━━━━━━━━━━━━━  42%" with a green bar. */
+function progressLine(label, frac) {
+  const f = Math.max(0, Math.min(1, frac || 0));
+  const n = 24;
+  const k = Math.round(f * n);
+  return `${label}  ${green("━".repeat(k))}${dim("━".repeat(n - k))} ${String(Math.round(f * 100)).padStart(3)}%`;
+}
+
+const SUBJECT_CODES = {
+  biology: "BIO", chemistry: "CHEM", physics: "PHYS", "mathematics analysis and approaches": "MAA",
+  "mathematics applications and interpretation": "MAI", economics: "ECON", "environmental systems and societies": "ESS",
+  psychology: "PSYCH", "computer science": "CS", "business management": "BM", geography: "GEOG", history: "HIST",
+  "sports exercise and health science": "SEHS", "design technology": "DT", "global politics": "GP", philosophy: "PHIL",
+  "social and cultural anthropology": "SCA", "english a literature": "ENG LIT", "english a language and literature": "ENG LL",
+};
+const subjectCode = (name) => SUBJECT_CODES[name.toLowerCase().replace(/[^a-z]+/g, " ").trim()] || name;
+
+/** Consecutive selected codes as ranges: ["1.2","1.3","1.4","1.7"] -> ["1.2-1.4","1.7"] (prefixes like "SL " dropped). */
+function codeRuns(all, got) {
+  const short = (c) => c.replace(/^(SL|AHL) ?/, "").replace(/^Structure ?/, "S").replace(/^Reactivity ?/, "R");
+  const runs = [];
+  let run = [];
+  for (const c of all) {
+    if (got.includes(c)) run.push(c);
+    else if (run.length) runs.push(run), (run = []);
+  }
+  if (run.length) runs.push(run);
+  return runs.map((r) => (r.length > 2 ? `${short(r[0])}-${short(r.at(-1))}` : r.map(short).join(" ")));
+}
+
+/** "BIO HL A 30m 12-12" (a day-month stamp; a number is added if the name is taken). */
+function paperFileName(subject, level, parts, marks) {
+  const topics = parts.length > 4 ? `${parts.slice(0, 3).join(" ")} +${parts.length - 3}` : parts.join(" ");
+  const d = new Date();
+  const stamp = `${String(d.getDate()).padStart(2, "0")}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+  return [subjectCode(subject), level, topics, `${marks}m`, stamp].filter(Boolean).join(" ").replace(/[\\/:*?"<>|]+/g, "-");
+}
 const shuffle = (a) => {
   for (let i = a.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
@@ -90,8 +132,8 @@ const home = os.homedir();
 const tilde = (d) => (d.startsWith(home) ? `~${d.slice(home.length)}` : d);
 const untilde = (d) => path.resolve(d.trim().replace(/^~(?=$|[\\/])/, home));
 
-// ---------- questions used in the last 2 hours are not picked again (while there are others)
-const RECENT_MS = 2 * 60 * 60 * 1000;
+// ---------- questions used in the last 3 days are not picked again (while there are others)
+const RECENT_MS = 3 * 24 * 60 * 60 * 1000; // 3 days
 const recentFile = () => sub("index", "recent.json");
 function recentIds() {
   const now = Date.now();
@@ -106,9 +148,52 @@ function rememberUsed(ids) {
 }
 const qid = (q) => `${q.paper.slug}#${q.label}`;
 
+/** Once a day: is there a newer release on GitHub? Offer to update. Returns true if the app should exit. */
+async function offerUpdate({ force = false } = {}) {
+  if (!force && !settings().checkUpdates) return false;
+  const info = await checkForUpdate(VERSION, { force });
+  if (!info) {
+    if (force) p.log.success(`piraibqp ${VERSION} is the newest version.`);
+    return false;
+  }
+  p.note(`${bold(`piraibqp ${info.version}`)} is available (you have ${VERSION}).${info.notes ? `\n\n${dim(info.notes)}` : ""}`, "Update");
+  if (!canSelfUpdate()) {
+    p.log.info(manualHint(info));
+    return false;
+  }
+  const yes = await p.confirm({ message: `Update to ${info.version} now?`, initialValue: true });
+  if (yes !== true) return false;
+  const s = p.spinner();
+  s.start(progressLine("Updating", 0));
+  try {
+    const msg = await applyUpdate(info, (f) => s.message(progressLine("Updating", f)));
+    s.stop(msg);
+    p.outro("Start piraibqp again to use the new version.");
+    return true;
+  } catch (e) {
+    s.error(`Update failed: ${String(e.message || e).split("\n")[0]}`);
+    p.log.info(manualHint(info));
+    return false;
+  }
+}
+
+/** 0.4 and older used a downloaded headless Chrome; it is no longer needed. */
+function removeOldBrowser() {
+  const home = os.homedir();
+  const dir = process.env.PIRAIBQP_BROWSER_DIR || (process.platform === "darwin" ? path.join(home, "Library", "Caches", "piraibqp")
+    : process.platform === "win32" ? path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "piraibqp", "Cache")
+    : path.join(process.env.XDG_CACHE_HOME || path.join(home, ".cache"), "piraibqp"));
+  try {
+    fs.rmSync(path.join(dir, "chrome-headless-shell"), { recursive: true, force: true });
+    fs.rmdirSync(dir); // only if now empty
+  } catch {}
+}
+
 async function main_menu() {
   console.log();
   p.intro(`${bold(" piraibqp ")} ${dim(`v${VERSION}`)}`);
+  removeOldBrowser();
+  if (await offerUpdate()) return;
   p.log.message(`Hello! Build a practice paper from real IB past-paper questions, or add writing space to your own PDFs.\n${dim("↑↓ move · enter confirm · ? settings · ctrl+c quit")}`);
   for (;;) {
     // "?" opens the settings from the menu
@@ -150,6 +235,7 @@ async function settingsMenu() {
         { value: "outDir", label: "Save papers to", hint: tilde(cfg.outDir) },
         { value: "writingSpace", label: "Writing space", hint: cfg.writingSpace ? "on · 2 dotted lines per mark" : "off" },
         { value: "answerKey", label: "Answer key", hint: key[cfg.answerKey] },
+        { value: "checkUpdates", label: "Check for updates", hint: cfg.checkUpdates ? "on · once a day" : "off" },
         { value: "clear", label: "Clear cache", hint: `${c.files} PDFs, ${c.mb.toFixed(0)} MB, and saved topic lists` },
         { value: "back", label: "Back" },
       ],
@@ -158,6 +244,8 @@ async function settingsMenu() {
     if (pick === "outDir") {
       const v = await p.text({ message: "Save papers to", initialValue: tilde(cfg.outDir), validate: (x) => (x?.trim() ? undefined : "Give a folder") });
       if (!p.isCancel(v)) saveSettings({ outDir: untilde(v) });
+    } else if (pick === "checkUpdates") {
+      saveSettings({ checkUpdates: !cfg.checkUpdates });
     } else if (pick === "writingSpace") {
       saveSettings({ writingSpace: !cfg.writingSpace });
     } else if (pick === "answerKey") {
@@ -238,7 +326,7 @@ async function spaceFlow() {
         answer: [],
       }));
       const name = path.basename(file).replace(/\.pdf$/i, "");
-      const [out] = await build(items, { title: name, file: `${name} (writing space)`, outDir: path.dirname(file), answerKey: "none", space: "lines", cover: false, captions: false });
+      const [out] = await build(items, { title: name, file: `${name} (lines)`, outDir: path.dirname(file), answerKey: "none", space: "lines", cover: false, captions: false });
       made.push(out);
     } catch (e) {
       p.log.warn(`${path.basename(file)}: ${String(e.message || e).split("\n")[0]}`);
@@ -254,7 +342,6 @@ async function spaceFlow() {
 async function flow() {
   const cfg = settings();
   const lib = new Library();
-  lib.onBrowserDownload = (f) => current?.message(`Downloading headless Chrome, one time only (${Math.round(f * 100)}%)`);
   try {
     // 1. subject
     const subjects = await step("Loading subjects", () => lib.subjects(), (l) => `${l.length} subjects`);
@@ -291,55 +378,51 @@ async function flow() {
       return [e, syl];
     }, ([e, syl]) => `${subject.name}: ${e.length} English documents${syl ? ` · syllabus from ${syl.guide.replace(/\.pdf$/i, "")}` : ""}`);
 
+    // topics first (a short list); subtopics only if the user wants to narrow down
     let chosen = null;
-    if (syllabus?.themes?.length) {
-      const groups = {};
-      for (const th of syllabus.themes) {
-        const subs = th.subs.filter((s) => hlOnlyOk || !s.hl);
-        if (!subs.length) continue;
-        groups[`${th.key}${th.name ? `  ${th.name}` : ""}`] = subs.map((s) => ({
-          value: s.code,
-          label: `${s.code}  ${s.name}`,
-          hint: s.hl && level.length > 1 ? "HL only" : undefined,
-        }));
-      }
-      chosen = new Set(ask(await p.groupMultiselect({
-        message: "Topics / subtopics  " + dim("(select a topic to take all of its subtopics)"),
-        options: groups,
-        maxItems: 16,
+    const themes = (syllabus?.themes || []).map((th) => ({ ...th, subs: th.subs.filter((s) => hlOnlyOk || !s.hl) })).filter((th) => th.subs.length);
+    if (themes.length) {
+      const label = (th) => `${th.key}${th.name ? `  ${th.name}` : ""}`;
+      const picked = ask(await p.multiselect({
+        message: `Topics  ${dim("(space to select, enter to confirm)")}`,
+        options: themes.map((th) => ({ value: th.key, label: `${label(th)}  ${dim(`· ${th.subs.length} subtopics`)}` })),
         required: true,
-      })));
+        maxItems: 12,
+      }));
+      const sel = themes.filter((th) => picked.includes(th.key));
+      const how = ask(await p.select({
+        message: "Subtopics",
+        options: [
+          { value: "all", label: `All subtopics of ${sel.map((th) => th.key).join(", ")}`, hint: `${sel.reduce((n, th) => n + th.subs.length, 0)} subtopics` },
+          { value: "pick", label: "Let me choose subtopics" },
+        ],
+      }));
+      if (how === "all") chosen = new Set(sel.flatMap((th) => th.subs.map((s) => s.code)));
+      else {
+        const groups = {};
+        for (const th of sel)
+          groups[label(th)] = th.subs.map((s) => ({ value: s.code, label: `${s.code}  ${s.name}`, hint: s.hl && level.length > 1 ? "HL only" : undefined }));
+        chosen = new Set(ask(await p.groupMultiselect({
+          message: `Subtopics  ${dim("(select a topic to take all of its subtopics)")}`,
+          options: groups,
+          maxItems: 14,
+          required: true,
+        })));
+      }
     } else {
       p.log.warn(`No topic list could be read from the ${subject.name} guide, so questions are not filtered by topic.`);
     }
 
-    // 4. how many marks, how long
-    const marks = Number(ask(await p.text({
-      message: "How many marks?",
-      placeholder: "e.g. 40",
-      initialValue: String(cfg.marks || 40),
-      validate: (v) => (/^\d+$/.test(v?.trim() || "") && Number(v) > 0 && Number(v) <= 400 ? undefined : "A whole number from 1 to 400"),
-    })).trim());
-    const minutes = Number(ask(await p.text({
-      message: `Duration in minutes  ${dim("(2 min per mark; type to change)")}`,
-      initialValue: String(marks * 2),
-      validate: (v) => (/^\d+$/.test(v?.trim() || "") && Number(v) > 0 ? undefined : "A whole number of minutes"),
-    })).trim());
-    const outDir = untilde(ask(await p.text({
-      message: "Save to folder",
-      initialValue: tilde(cfg.outDir),
-      validate: (v) => (v?.trim() ? undefined : "Where should the PDF go?"),
-    })));
-
-    // 5. find questions: newest sessions of the current syllabus first, fetching only until there are enough
+    // 4. start looking for questions in the background while the remaining questions are answered
     let papers = lib.papers(entries, level);
     if (!papers.length) throw new Error(`No English ${level.join("/")} papers are listed for ${subject.name}.`);
     const firstYear = syllabus?.year || 0;
     const thisSyllabus = papers.filter((e) => sessionYear(e.session) >= firstYear);
     if (thisSyllabus.length) papers = thisSyllabus;
     const sessions = [...new Set(papers.map((e) => e.session))].sort((a, b) => sessionKey(b) - sessionKey(a));
+    const topicsOf = new Map(); // question id -> subtopics (classifying is the slow part of matching)
     const match = (list) => {
-      let qs = lib.questions(list, syllabus);
+      let qs = lib.questions(list, syllabus, topicsOf);
       if (chosen) qs = qs.filter((q) => q.topics.some((t) => chosen.has(t)));
       if (level.length > 1) {
         const seen = new Set();
@@ -352,76 +435,142 @@ async function flow() {
       }
       return qs;
     };
-    const want = Math.max(marks * 2, marks + 20); // enough to choose from and spread over topics
-    let used = [];
-    let qs = [];
-    const failed = [];
+    const marksOf = (qs) => qs.reduce((n, q) => n + (q.marks || 1), 0);
+    const finder = { used: [], qs: [], failed: [], next: 0, want: 1, chain: Promise.resolve(), error: null, onProgress: null };
+    const findUntil = (want) => {
+      finder.want = want;
+      finder.chain = finder.chain.catch(() => {}).then(async () => {
+        while (finder.next < sessions.length && marksOf(finder.qs) < finder.want) {
+          const batch = papers.filter((e) => e.session === sessions[finder.next]);
+          finder.next++;
+          finder.used.push(...batch);
+          const res = await lib.prepare(batch, () => {
+            finder.qs = match(finder.used);
+            finder.onProgress?.();
+          });
+          finder.failed.push(...res.failed);
+          finder.qs = match(finder.used);
+          finder.onProgress?.();
+        }
+      });
+      return finder.chain;
+    };
+    const wantFor = (m) => Math.max(m * 2, m + 20); // enough to choose from and spread over topics
+    findUntil(wantFor(cfg.marks || 40)).catch((e) => (finder.error = e));
+
+    // 5. how many marks, how long
+    const marks = Number(ask(await p.text({
+      message: "How many marks?",
+      placeholder: "e.g. 40",
+      initialValue: String(Math.min(cfg.marks || 40, MAX_MARKS)),
+      validate: (v) => (/^\d+$/.test(v?.trim() || "") && Number(v) > 0 && Number(v) <= MAX_MARKS ? undefined : `A whole number from 1 to ${MAX_MARKS}`),
+    })).trim());
+    const minutes = Number(ask(await p.text({
+      message: `Duration in minutes  ${dim("(2 min per mark; type to change)")}`,
+      initialValue: String(marks * 2),
+      validate: (v) => (/^\d+$/.test(v?.trim() || "") && Number(v) > 0 ? undefined : "A whole number of minutes"),
+    })).trim());
+    const outDir = untilde(ask(await p.text({
+      message: "Save to folder",
+      initialValue: tilde(cfg.outDir),
+      validate: (v) => (v?.trim() ? undefined : "Where should the PDF go?"),
+    })));
+
+    // 6. finish finding questions (newest sessions of the current syllabus first)
+    const want = wantFor(marks);
     const bar = p.spinner();
     current = bar;
-    bar.start("Finding questions");
-    for (const [i, ses] of sessions.entries()) {
-      const batch = papers.filter((e) => e.session === ses);
-      used = used.concat(batch);
-      const res = await lib.prepare(batch, (done, total, t) => {
-        if (t) bar.message(`Finding questions  ${dim(`${ses} · paper ${done + 1}/${total} · session ${i + 1}/${sessions.length}`)}`);
-      });
-      failed.push(...res.failed);
-      qs = match(used);
-      if (qs.reduce((n, q) => n + (q.marks || 1), 0) >= want) break;
-    }
-    const found = qs.reduce((n, q) => n + (q.marks || 1), 0);
+    bar.start(progressLine("Finding questions", 0));
+    finder.onProgress = () => bar.message(progressLine("Finding questions", marksOf(finder.qs) / want));
+    finder.onProgress();
+    if (finder.error) throw finder.error;
+    await findUntil(want);
+    finder.onProgress = null;
+    const qs = finder.qs;
+    const found = marksOf(qs);
     bar.stop(`Found ${qs.length} matching questions (${found} marks)`);
-    if (failed.length) p.log.warn(`${failed.length} PDF${failed.length > 1 ? "s" : ""} could not be read and were skipped (${failed[0].title}: ${failed[0].error})`);
+    if (finder.failed.length) p.log.warn(`${finder.failed.length} PDF${finder.failed.length > 1 ? "s" : ""} could not be read and were skipped (${finder.failed[0].title}: ${finder.failed[0].error})`);
     if (!qs.length) {
       p.outro("No questions matched. Try more topics or both levels.");
       return;
     }
     if (found < marks) p.log.warn(`Only ${found} marks of questions match these topics, so the paper is shorter than ${marks}.`);
-    // questions from the last 2 hours' papers only if there are not enough others
+    // questions used in the last 3 days only if there are not enough others
     const recent = recentIds();
-    const fresh = qs.filter((q) => !recent.has(qid(q)));
-    const freshMarks = fresh.reduce((n, q) => n + (q.marks || 1), 0);
-    const picked = freshMarks >= marks ? pickByMarks(fresh, marks) : [...fresh, ...pickByMarks(qs.filter((q) => recent.has(qid(q))), marks - freshMarks)];
+    const unused = qs.filter((q) => !recent.has(qid(q)));
+    const unusedMarks = marksOf(unused);
+    const picked = unusedMarks >= marks ? pickByMarks(unused, marks) : [...unused, ...pickByMarks(qs.filter((q) => recent.has(qid(q))), marks - unusedMarks)];
     const order = new Map((syllabus?.themes || []).flatMap((t) => t.subs).map((s, i) => [s.code, i]));
     // multiple choice first (like Paper 1A), then written questions; each in syllabus order
-    const isMcq = (q) => !!(q.answer[0]?.cell || (q.marks === 1 && /^1A?$/.test(q.paper.meta.paper || "")));
-    picked.sort((a, b) => isMcq(b) - isMcq(a) || (order.get(a.topics[0]) ?? 999) - (order.get(b.topics[0]) ?? 999) || sessionKey(b.paper.session) - sessionKey(a.paper.session));
+    picked.sort((a, b) => b.mcq - a.mcq || (order.get(a.topics[0]) ?? 999) - (order.get(b.topics[0]) ?? 999) || sessionKey(b.paper.session) - sessionKey(a.paper.session));
 
     // whole themes read better than long code lists: "Theme A, B2.1, C1.3"
     const topicParts = [];
+    const fileParts = [];
     for (const th of syllabus?.themes || []) {
       const subs = th.subs.filter((s) => hlOnlyOk || !s.hl).map((s) => s.code);
       const got = subs.filter((c) => chosen?.has(c));
-      if (got.length && got.length === subs.length) topicParts.push(th.key.length === 1 ? `Theme ${th.key}` : th.key);
-      else topicParts.push(...got);
+      if (got.length && got.length === subs.length) {
+        topicParts.push(th.key.length <= 2 ? `Theme ${th.key}` : th.key);
+        fileParts.push(th.key.replace(/^Topic\s*/i, "T"));
+      } else {
+        topicParts.push(...got);
+        fileParts.push(...codeRuns(subs, got));
+      }
     }
     const topicNote = topicParts.length > 6 ? `${topicParts.slice(0, 5).join(", ")} +${topicParts.length - 5}` : topicParts.join(", ");
-    const title = `${subject.name} ${level.join("+")}${topicNote ? ` · ${topicNote}` : ""}`;
+    const levelName = level.length > 1 ? "SL+HL" : level[0];
+    const title = `${subject.name} ${levelName}${topicNote ? ` · ${topicNote}` : ""}`;
     const answerKey = cfg.answerKey;
     const space = cfg.writingSpace ? "lines" : "none";
 
-    // 9. build
-    const items = await step("Building the PDF", async (s) => {
+    // 7. build: markschemes are fetched now, only for the papers the picked questions come from
+    const total = picked.reduce((n, q) => n + (q.marks || 0), 0);
+    const items = await step(progressLine("Building the paper", 0), async (s) => {
+      const used = [...new Map(picked.map((q) => [q.paper.slug, q.paper])).values()];
+      const steps = (answerKey === "none" ? 0 : used.length) + picked.length + 1;
+      let done = 0;
+      const tick = () => s.message(progressLine("Building the paper", ++done / steps));
+      if (answerKey !== "none") {
+        await lib.prepare(used.map((pp) => pp.ms), tick);
+        done = used.length; // cached markschemes did not tick
+        const withAnswers = new Map(lib.questions(used, syllabus, topicsOf).map((q) => [q.id, q]));
+        for (const q of picked) Object.assign(q, { answer: withAnswers.get(q.id)?.answer || [], answerHeader: withAnswers.get(q.id)?.answerHeader || null });
+      }
       const list = [];
       const opened = new Map();
-      for (const [i, q] of picked.entries()) {
-        s.message(`Preparing question ${i + 1}/${picked.length}`);
+      for (const q of picked) {
         const file = await lib.pdf(q.paper.slug);
         if (space !== "none" && !opened.has(file)) opened.set(file, new Pages(openPdf(fs.readFileSync(file))));
         const msFile = q.answer.length ? await lib.pdf(q.paper.ms.slug) : null;
         list.push({
-          label: `${subject.name} ${shortPaper(q.paper)} · ${shortSession(q.paper.session)} · Q${q.label}${q.topics[0] ? ` · ${q.topics[0]}` : ""}`,
+          label: `${shortRef(q.paper, level.length > 1)} Q${q.label}${q.topics[0] ? ` · ${q.topics[0]}` : ""}`,
           marks: q.marks,
-          mcq: isMcq(q),
+          mcq: q.mcq,
           lined: space !== "none" && hasAnswerSpace(opened.get(file), q.regions),
           regions: q.regions.map((r) => ({ ...r, file })),
           answer: q.answer.map((r) => ({ ...r, file: msFile })),
           answerHeader: q.answerHeader ? { ...q.answerHeader, file: msFile } : null,
+          source: q.paper,
         });
+        tick();
       }
-      s.message("Composing");
-      const total = list.reduce((n, i) => n + (i.marks || 0), 0);
-      const outs = await build(list, { title, subtitle: `${chosen ? `Topics: ${topicParts.join(", ")}  ·  ` : ""}${total} marks  ·  ${minutes} minutes`, outDir, answerKey, space });
+      const sources = [...new Map(picked.map((q) => [q.paper.slug, q.paper])).values()].map((pp) => ({
+        title: pp.title,
+        session: pp.session,
+        paperUrl: `${BASE}/documents/${pp.slug}`,
+        msUrl: pp.ms ? `${BASE}/documents/${pp.ms.slug}` : null,
+        questions: list.map((it, i) => (it.source === pp ? i + 1 : 0)).filter(Boolean),
+      }));
+      const outs = await build(list, {
+        title,
+        file: paperFileName(subject.name, levelName, fileParts, total),
+        header: [`${total} marks · ${minutes} min · ${list.length} questions · ${new Date().toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}`, chosen ? `Topics: ${topicParts.join(", ")}` : ""],
+        outDir,
+        answerKey,
+        space,
+        sources,
+      });
       return { list, outs };
     }, ({ list }) => `Built ${list.length} questions · ${list.reduce((n, i) => n + (i.marks || 0), 0)} marks`);
     lib.trimCache();
@@ -443,7 +592,7 @@ function help() {
   piraibqp refresh      re-read the subject list and guides from the site
   piraibqp cache        show the PDF cache;  piraibqp cache clear  empties it
   piraibqp where        show where piraibqp keeps its index and cache
-  piraibqp setup        check for a browser; download the small headless Chrome if none (--force to redo)
+  piraibqp update       check GitHub for a newer version now
   piraibqp --version
 
 Site: ${BASE}   (set PIRAIBQP_SITE to change)    Data: PIRAIBQP_HOME or the package's data folder`);
@@ -454,21 +603,9 @@ export async function main(argv) {
   if (cmd === "--version" || cmd === "-v") return console.log(VERSION);
   if (cmd === "--help" || cmd === "-h" || cmd === "help") return help();
   if (cmd === "where") return console.log(dataDir());
-  if (cmd === "setup") {
-    const { cachedShell, downloadShell, shellInfo, systemBrowsers } = await import("./browser.js");
-    const sys = systemBrowsers();
-    const have = cachedShell();
-    if (arg !== "--force") {
-      if (have) return console.log(`Headless Chrome ready: ${have}`);
-      if (sys.length) return console.log(`Nothing to download: piraibqp will use ${sys[0]}`);
-    }
-    process.stdout.write(`Downloading headless Chrome ${shellInfo().build} into ${shellInfo().dir} ... `);
-    let shown = -1;
-    const exe = await downloadShell((f) => {
-      const pct = Math.floor(f * 10) * 10;
-      if (pct !== shown) process.stdout.write(`${(shown = pct)}% `);
-    });
-    return console.log(`\nReady: ${exe}`);
+  if (cmd === "update") {
+    if (!(await offerUpdate({ force: true }))) p.outro("");
+    return;
   }
   if (cmd === "cache") {
     const lib = new Library();

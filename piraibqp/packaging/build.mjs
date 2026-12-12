@@ -4,6 +4,8 @@
 //   Windows piraibqp-<v>-windows-x64-setup.exe  (NSIS installer; pick the folder)
 //   Linux   piraibqp_<v>_amd64.deb / _arm64.deb (installs /opt/piraibqp, `piraibqp` on PATH)
 //           piraibqp-<v>-linux-x64.tar.gz / -arm64.tar.gz (any distro: unpack anywhere)
+//   Updates piraibqp-<v>-app.tar.gz + SHA256SUMS.txt: installed copies download these to update themselves,
+//           so upload them to every GitHub release too.
 // Each bundle is a folder `piraibqp/` with the official Node.js runtime, the app and a README.
 //
 //   node packaging/build.mjs            all targets (the Windows installer needs NSIS: brew install makensis)
@@ -127,7 +129,7 @@ HOW TO USE
                                marks > duration (2 min per mark, editable) > folder
     Add writing space to PDFs  drag PDF files or a folder into the window, press enter;
                                each question gets a box of dotted lines (2 per mark),
-                               saved as "<name> (writing space).pdf" next to the original
+                               saved as "<name> (lines).pdf" next to the original
   Keys: type to filter, arrows to move, space to select, enter to confirm,
         ? on the first menu for settings, ctrl+c to quit.
 
@@ -135,17 +137,16 @@ SETTINGS (press ? on the first menu)
   Save papers to   default folder (Documents/IB practice papers)
   Writing space    on/off: dotted lines after each written question, 2 per mark
   Answer key       after the questions / separate PDF / off
+  Check updates    on/off
   Clear cache      delete downloaded PDFs and saved topic lists
 
 GOOD TO KNOW
-  - Needs an internet connection. piraibqp reads the site with the Google Chrome, Edge or
-    Chromium on your computer; if there is none it downloads a small headless Chrome
-    (about 90 MB) the first time.${os === "linux" ? `
-    On a minimal Linux install that headless Chrome may need system libraries
-    (Debian/Ubuntu: libnss3 libatk-bridge2.0-0 libgbm1 libxkbcommon0 libasound2).` : ""}
-  - The first paper of a subject takes a few minutes (PDFs are downloaded once);
-    later ones are quick. Questions used in the last 2 hours are not repeated.
-  - Other commands: piraibqp refresh | cache [clear] | where | setup | --help
+  - Needs an internet connection (no browser needed).
+  - The first paper of a subject takes a minute or two (PDFs are downloaded once);
+    later ones are quick. Questions used in the last 3 days are not repeated.
+  - Updates: once a day piraibqp checks GitHub for a new version and offers to
+    install it (your settings and cache are kept). Turn off in Settings.
+  - Other commands: piraibqp refresh | cache [clear] | where | update | --help
 ${os === "mac" ? `
 UNINSTALL
   Delete this folder and /usr/local/bin/piraibqp. Saved data lives in
@@ -170,6 +171,13 @@ while [ -h "$SELF" ]; do
   case "$L" in /*) SELF="$L" ;; *) SELF="$(dirname "$SELF")/$L" ;; esac
 done
 DIR="$(cd "$(dirname "$SELF")" && pwd)"
+# an update downloaded by piraibqp waits in app.new/: swap it in
+if [ -f "$DIR/app.new/bin/piraibqp.js" ]; then
+  rm -rf "$DIR/app.old"
+  if mv "$DIR/app" "$DIR/app.old" 2>/dev/null; then
+    if mv "$DIR/app.new" "$DIR/app"; then rm -rf "$DIR/app.old"; else mv "$DIR/app.old" "$DIR/app"; fi
+  fi
+fi
 ${pick}
 exec "$NODE" "$DIR/app/bin/piraibqp.js" "$@"
 `;
@@ -189,7 +197,18 @@ async function bundle(os, targets) {
   }
   write(path.join(dir, "README.txt"), os === "windows" ? readme(os).replace(/\n/g, "\r\n") : readme(os));
   if (os === "windows") {
-    write(path.join(dir, "piraibqp.cmd"), `@echo off\r\n"%~dp0runtime\\node.exe" "%~dp0app\\bin\\piraibqp.js" %*\r\n`);
+    write(path.join(dir, "piraibqp.cmd"), [
+      "@echo off",
+      "rem an update downloaded by piraibqp waits in app.new: swap it in",
+      'if exist "%~dp0app.new\\bin\\piraibqp.js" (',
+      '  if exist "%~dp0app.old" rd /s /q "%~dp0app.old"',
+      '  move "%~dp0app" "%~dp0app.old" >nul 2>nul && move "%~dp0app.new" "%~dp0app" >nul 2>nul',
+      '  if not exist "%~dp0app\\bin\\piraibqp.js" if exist "%~dp0app.old" move "%~dp0app.old" "%~dp0app" >nul',
+      '  if exist "%~dp0app.old" rd /s /q "%~dp0app.old"',
+      ")",
+      '"%~dp0runtime\\node.exe" "%~dp0app\\bin\\piraibqp.js" %*',
+      "",
+    ].join("\r\n"));
   } else if (os === "mac") {
     write(path.join(dir, "piraibqp"), SH_LAUNCHER(`case "$(uname -m)" in arm64) NODE="$DIR/runtime/node-arm64" ;; *) NODE="$DIR/runtime/node-x64" ;; esac
 [ -x "$NODE" ] || NODE="$(ls "$DIR"/runtime/node* | head -n 1)"`), 0o755);
@@ -221,6 +240,9 @@ case "$(uname -m)" in
   arm64) rm -f "$APP/runtime/node-x64" ;;
   *) rm -f "$APP/runtime/node-arm64" ;;
 esac
+# let the Mac's user own the folder, so piraibqp can update itself and keep its data there
+OWNER=$(stat -f %Su /dev/console 2>/dev/null)
+if [ -n "$OWNER" ] && [ "$OWNER" != "root" ]; then chown -R "$OWNER" "$APP" 2>/dev/null || true; fi
 # put "piraibqp" on PATH for Terminal (best effort)
 if [ -w /usr/local/bin ] || mkdir -p /usr/local/bin 2>/dev/null; then
   ln -sf "$APP/piraibqp" /usr/local/bin/piraibqp 2>/dev/null || true
@@ -377,6 +399,9 @@ Section "Uninstall"
   ; $INSTDIR is the piraibqp folder (where Uninstall.exe lives): remove only what we installed
   RMDir /r "$INSTDIR\\app"
   RMDir /r "$INSTDIR\\runtime"
+  RMDir /r "$INSTDIR\\app.new"
+  RMDir /r "$INSTDIR\\app.old"
+  RMDir /r "$INSTDIR\\data"
   Delete "$INSTDIR\\piraibqp.cmd"
   Delete "$INSTDIR\\README.txt"
   Delete "$INSTDIR\\Uninstall.exe"
@@ -398,6 +423,12 @@ rm(WORK);
 mkdir(DIST);
 stageApp();
 const made = [];
+// the app alone (same on every system): what installed copies download to update themselves
+{
+  const appTgz = path.join(DIST, `piraibqp-${V}-app.tar.gz`);
+  run("tar", ["-czf", appTgz, ...TAR_FLAGS, "-C", WORK, "app"], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+  made.push(appTgz);
+}
 if (want.has("mac")) made.push(await mac());
 if (want.has("linux")) made.push(...(await linux()));
 if (want.has("windows")) made.push(await windows());
