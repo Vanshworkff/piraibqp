@@ -13,6 +13,15 @@
     "cli"
   ],
   "license": "AGPL-3.0-or-later",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hxous11/piraibqp.git",
+    "directory": "piraibqp"
+  },
+  "homepage": "https://github.com/hxous11/piraibqp/tree/main/piraibqp#readme",
+  "bugs": {
+    "url": "https://github.com/hxous11/piraibqp/issues"
+  },
   "type": "module",
   "bin": {
     "piraibqp": "bin/piraibqp.js"
