@@ -7,6 +7,15 @@ import path from "node:path";
 import { BUNDLE_DIR, dataDir, osDataDir, PKG_DIR } from "./paths.js";
 import { installKind } from "./update.js";
 
+function canWrite(dir) {
+  try {
+    fs.accessSync(dir, fs.constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Folders piraibqp saved data in (only ones that exist). */
 export function dataFolders() {
   const list = [process.env.PIRAIBQP_HOME, dataDir(), osDataDir(), BUNDLE_DIR ? path.join(BUNDLE_DIR, "data") : path.join(PKG_DIR, "data")];
@@ -34,7 +43,8 @@ export function plan() {
     else remove.push(BUNDLE_DIR);
     if (process.platform === "darwin") steps.push("remove the Terminal command /usr/local/bin/piraibqp");
   } else if (kind === "npm-global") {
-    steps.push("run  npm uninstall -g piraibqp");
+    if (canWrite(path.dirname(PKG_DIR))) steps.push("run  npm uninstall -g piraibqp");
+    else manual = `Then remove the program with:  ${process.platform === "win32" ? "" : "sudo "}npm uninstall -g piraibqp`;
   } else if (kind === "npm-local") {
     manual = "Then, in the folder you installed it in, run:  npm uninstall piraibqp";
   } else if (kind === "npx") {
@@ -78,7 +88,7 @@ export function run(p = plan()) {
       out.push(`Could not remove ${BUNDLE_DIR}: ${e.code || e.message} (delete the folder yourself)`);
     }
   }
-  if (p.kind === "npm-global") {
+  if (p.kind === "npm-global" && p.steps.length) {
     const r = spawnSync(process.platform === "win32" ? "npm.cmd" : "npm", ["uninstall", "-g", "piraibqp"], {
       stdio: "inherit",
       shell: process.platform === "win32", // fixed arguments only
