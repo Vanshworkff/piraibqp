@@ -62,6 +62,8 @@ runtime:
 | Debian / Ubuntu | `piraibqp_<version>_amd64.deb` / `_arm64.deb` | `sudo apt install ./piraibqp_<version>_amd64.deb`, then `piraibqp`. |
 | Other Linux | `piraibqp-<version>-linux-x64.tar.gz` / `-arm64` | Unpack anywhere and run `./piraibqp`. |
 
+If your computer blocks the installer, see [If your computer blocks it](https://github.com/hxous11/piraibqp#if-your-computer-blocks-it).
+
 Each installs a `piraibqp` folder with a `README.txt` on how to use it. Maintainers build them on a Mac with
 `node packaging/build.mjs` (the Windows installer needs NSIS: `brew install makensis`); output goes to `packaging/dist/`.
 
