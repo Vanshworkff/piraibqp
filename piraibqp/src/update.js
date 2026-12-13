@@ -1,13 +1,13 @@
 // Update check: on every start, ask GitHub for the latest release of piraibqp. If it is newer, the app offers
 // to update itself:
-//   - npm install           -> runs `npm install -g piraibqp@<version>`
 //   - standalone installer  -> downloads the release's app archive, checks its SHA-256 against the
 //                              release's SHA256SUMS.txt, unpacks it next to app/ as app.new/; the launcher
 //                              swaps it in on the next start (the runtime/ folder is kept)
-//   - otherwise (npx, folder not writable) -> shows how to update.
+//   - otherwise -> shows how to update. npm copies (piraibqp is no longer updated on npm) are told to switch
+//     to the installers from the GitHub releases.
 // Only github.com / its release download hosts are contacted; nothing runs from the download until the
 // checksum matches and the archive's file list has been checked.
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -106,26 +106,16 @@ function writable(dir) {
 export function canSelfUpdate() {
   const kind = installKind();
   if (kind === "bundle") return writable(BUNDLE_DIR);
-  if (kind === "npm-global") return writable(path.dirname(PKG_DIR));
   return false;
 }
 
 /** What the user should do by hand when the app cannot update itself. */
 export function manualHint(info) {
   const kind = installKind();
-  if (kind === "npx") return "npx fetches the newest version: run  npx piraibqp@latest";
-  if (kind === "npm-global") return `Run:  npm install -g piraibqp@${info.version}`;
-  if (kind === "npm-local") return `Run in that folder:  npm install piraibqp@${info.version}`;
-  return `Download the installer for your system from ${info.url}`;
-}
-
-/** npm install: run npm with fixed arguments (no user input reaches the shell). */
-function updateNpm(version) {
-  const r = spawnSync(process.platform === "win32" ? "npm.cmd" : "npm", ["install", "-g", `piraibqp@${version}`], {
-    stdio: "inherit",
-    shell: process.platform === "win32", // .cmd files need a shell on Windows; the arguments are fixed
-  });
-  if (r.status !== 0) throw new Error("npm install failed");
+  const get = `Download the installer for your system from https://github.com/${REPO}/releases`;
+  if (kind === "npm-global" || kind === "npm-local" || kind === "npx")
+    return `piraibqp is no longer updated on npm. ${get}; installed copies update themselves.${kind === "npx" ? "" : `\nThen remove the npm copy:  ${kind === "npm-global" && process.platform !== "win32" ? "sudo " : ""}npm uninstall${kind === "npm-global" ? " -g" : ""} piraibqp`}`;
+  return `${get}.`;
 }
 
 /** Standalone install: fetch piraibqp-<v>-app.tar.gz, verify, unpack to <bundle>/app.new. */
@@ -177,10 +167,6 @@ export function installArchive(tgz, expected, version, bundleDir) {
 /** Update this copy to info.version. Returns a message for the user. */
 export async function applyUpdate(info, onProgress) {
   const kind = installKind();
-  if (kind === "npm-global") {
-    updateNpm(info.version);
-    return `Updated to ${info.version}. Start piraibqp again to use it.`;
-  }
   if (kind === "bundle") {
     await updateBundle(info, onProgress);
     return `Version ${info.version} is ready: it is used from the next start of piraibqp.`;

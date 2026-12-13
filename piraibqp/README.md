@@ -24,50 +24,37 @@ sub-parts intact). Nothing is generated or reworded. The answer key is the match
 (written papers) or answer cells (multiple choice).
 
 ## Install
+Download the installer for your system from the [GitHub releases](https://github.com/hxous11/piraibqp/releases).
+It brings its own runtime: no Node.js or anything else needed.
 
-Needs Node.js 20 or newer. Everything else comes with the package or is fetched automatically on first use.
+| System | File | Notes |
+| --- | --- | --- |
+| macOS 11+ (Apple silicon and Intel) | `piraibqp-<version>-macos.pkg` | Installs a `piraibqp` folder (default: Applications; **Customize → Location → Other…** to choose). |
+| Windows 10/11 (x64) | `piraibqp-<version>-windows-x64-setup.exe` | Choose the folder; adds a Start-menu entry and an uninstaller. |
+| Debian / Ubuntu | `piraibqp_<version>_amd64.deb` / `_arm64.deb` | `sudo apt install ./piraibqp_<version>_amd64.deb`, then `piraibqp`. |
+| Other Linux | `piraibqp-<version>-linux-x64.tar.gz` / `-arm64` | Unpack anywhere and run `./piraibqp`. |
 
-```bash
-npm install -g piraibqp     # note the -g: it puts the `piraibqp` command on your PATH
-piraibqp
-```
-Or run it without installing: `npx piraibqp`.
-
-`npm i piraibqp` **without `-g`** only adds it to the current folder's `node_modules`, so typing `piraibqp`
-gives "command not found". Use `-g`, or run `npx piraibqp` (from that folder it uses the local copy).
+**npm**: the `piraibqp` package on npm is no longer updated (it stays at 0.5.0). If you installed it that way,
+switch to an installer and remove the npm copy with `npm uninstall -g piraibqp`.
 
 No browser is needed: piraibqp reads the site over plain HTTPS. (Versions up to 0.4 used a headless Chrome; 0.5
 deletes the copy they downloaded.)
 
 ### Updates
 Every time it starts, piraibqp asks GitHub whether there is a newer release (a GitHub release cannot reach out
-to installed copies, so the app checks instead). If there is, it shows what changed and offers to update:
-
-- **npm `-g` install**: runs `npm install -g piraibqp@<new version>` for you.
-- **Installer copies**: downloads the new app files from the release, checks them against the release's
-  `SHA256SUMS.txt`, and switches to them the next time you start piraibqp. Your settings and cache are kept.
-  If the install folder is not writable (for example `/opt` on Linux), it tells you which file to download instead.
-- **npx**: always runs the newest version already.
+to installed copies, so the app checks instead). If there is, it shows what changed and offers to update: it
+downloads the new app files from the release, checks them against the release's `SHA256SUMS.txt`, and switches to
+them the next time you start piraibqp. Your settings and cache are kept. If the install folder is not writable (for
+example `/opt` on Linux), it tells you which file to download instead.
 
 To check right away: **Settings → Check for updates**, or `piraibqp update`.
-
-### Without Node.js: installers
-The [GitHub releases](https://github.com/hxous11/piraibqp/releases) have standalone installers that bring their own
-runtime:
-
-| System | File | Notes |
-| --- | --- | --- |
-| macOS 11+ (Apple silicon and Intel) | `piraibqp-<version>-macos.pkg` | Installs a `piraibqp` folder (default: Applications; **Customize → Location → Other…** to choose). Unsigned: if macOS blocks it, open **System Settings → Privacy & Security → Open Anyway**. |
-| Windows 10/11 (x64) | `piraibqp-<version>-windows-x64-setup.exe` | Choose the folder; adds a Start-menu entry and an uninstaller. Unsigned: SmartScreen → **More info → Run anyway**. |
-| Debian / Ubuntu | `piraibqp_<version>_amd64.deb` / `_arm64.deb` | `sudo apt install ./piraibqp_<version>_amd64.deb`, then `piraibqp`. |
-| Other Linux | `piraibqp-<version>-linux-x64.tar.gz` / `-arm64` | Unpack anywhere and run `./piraibqp`. |
 
 If your computer blocks the installer, see [If your computer blocks it](https://github.com/hxous11/piraibqp#if-your-computer-blocks-it).
 
 Each installs a `piraibqp` folder with a `README.txt` on how to use it. Maintainers build them on a Mac with
 `node packaging/build.mjs` (the Windows installer needs NSIS: `brew install makensis`); output goes to `packaging/dist/`.
 
-**Releasing**: bump the version, `npm publish`, then create a GitHub release tagged `v<version>` with
+**Releasing**: bump the version, then create a GitHub release tagged `v<version>` with
 `piraibqp-<version>-app.tar.gz` and `SHA256SUMS.txt` attached: installed copies update themselves from those two.
 `node packaging/build.mjs app` builds just them in seconds; rebuild the full installers (plain `node packaging/build.mjs`)
 only now and then, for new users. Installed copies can only see releases if the repository is public.
@@ -128,12 +115,11 @@ Other commands: `piraibqp refresh` (re-read the site's subject list and guides),
 
 ### Uninstall
 `piraibqp uninstall` (or **Settings → Uninstall piraibqp**) asks first, then removes the saved data (settings, cache,
-topic lists) and the program: the npm package, the installer's folder (plus `/usr/local/bin/piraibqp` on macOS), or on
+topic lists) and the program: the installer's folder (plus `/usr/local/bin/piraibqp` on macOS), or on
 Windows it starts the regular uninstaller. For the `.deb`, finish with `sudo apt remove piraibqp`. Your practice
 papers are never deleted.
 
 ## Troubleshooting
-- **"command not found"** after `npm i piraibqp`: install with `-g`, or use `npx piraibqp` (see Install).
 - **"Could not load a page ... after 3 tries"**: the site did not answer (offline, or it is busy). Try again later.
   piraibqp paces its requests and retries each one three times.
 - **"is showing a verification page"**: the site is behind a bot check, which piraibqp does not get past. Use the
@@ -157,7 +143,7 @@ papers are never deleted.
 - **Composer** (`src/compose.js`): pdf-lib places the crops on A4 with captions, optional writing space, then the key and
   the sources page (with link annotations).
 
-Data lives in the package's `data/` folder (or `PIRAIBQP_HOME`, or your OS app-data folder if that is not writable).
+Data lives in the install folder's `data/` folder (or `PIRAIBQP_HOME`, or your OS app-data folder if that is not writable).
 
 ## Limits
 - Topic tagging is keyword based: most questions land in the right subtopic, some (multi-topic or very short ones)
@@ -165,6 +151,7 @@ Data lives in the package's `data/` folder (or `PIRAIBQP_HOME`, or your OS app-d
 - Papers without a markscheme on the site get "Markscheme not available" in the key.
 
 ## Development
+Needs Node.js 20+ (to run from source; users get the installers).
 ```bash
 npm install
 npm test

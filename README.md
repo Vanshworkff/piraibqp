@@ -21,7 +21,7 @@ Get the file for your computer from the [Releases page](https://github.com/hxous
 
 Once installed, piraibqp checks for new versions by itself and offers to update, so you only download it once.
 
-Have Node.js 20+? You can use npm instead: `npm install -g piraibqp`, then run `piraibqp`.
+The npm package is no longer updated; use the installers above.
 
 ## If your computer blocks it
 
@@ -46,8 +46,14 @@ sudo installer -pkg ~/Downloads/piraibqp-*-macos.pkg -target /
   **Keep** → **Show more** → **Keep anyway**.
 - **When you run it**, SmartScreen shows *Windows protected your PC*: click **More info** → **Run anyway**.
 - Then start **piraibqp** from the Start menu.
-- If Windows 11 says *Smart App Control blocked*, there is no Run-anyway button. Use the npm way instead
-  (install [Node.js](https://nodejs.org), then `npm install -g piraibqp` in PowerShell).
+- **Windows 11 "Smart App Control blocked an app"** (no Run-anyway button): Smart App Control only lets signed apps
+  run, so switch it off for the first install:
+  1. Open **Start → Windows Security → App & browser control → Smart App Control settings**.
+  2. Choose **Off**.
+  3. Run the installer again (SmartScreen may still ask: **More info → Run anyway**).
+
+  After that piraibqp updates itself, so you don't need to install it again. Note: on many Windows 11 versions,
+  Smart App Control can't be switched back on without resetting Windows, so decide before turning it off.
 
 ### Linux
 Linux doesn't block it, but:
