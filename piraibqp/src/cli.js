@@ -11,6 +11,7 @@ import { openPdf, Pages } from "./pdf.js";
 import { Library, sessionKey, sessionYear } from "./library.js";
 import { dataDir, PKG_DIR, readJSON, saveSettings, settings, sub, writeJSON } from "./paths.js";
 import { BASE, SiteError } from "./site.js";
+import { topicGroups } from "./topics.js";
 import { applyUpdate, canSelfUpdate, checkForUpdate, manualHint } from "./update.js";
 
 const VERSION = readJSON(path.join(PKG_DIR, "package.json"), {}).version;
@@ -153,7 +154,6 @@ const qid = (q) => `${q.paper.slug}#${q.label}`;
 
 /** Once a day: is there a newer release on GitHub? Offer to update. Returns true if the app should exit. */
 async function offerUpdate({ force = false } = {}) {
-  if (!force && !settings().checkUpdates) return false;
   const info = await checkForUpdate(VERSION, { force });
   if (!info) {
     if (force) p.log.success(`piraibqp ${VERSION} is the newest version.`);
@@ -236,7 +236,7 @@ async function settingsMenu() {
         { value: "outDir", label: "Save papers to", hint: tilde(cfg.outDir) },
         { value: "writingSpace", label: "Writing space", hint: cfg.writingSpace ? "on · 2 dotted lines per mark" : "off" },
         { value: "answerKey", label: "Answer key", hint: key[cfg.answerKey] },
-        { value: "checkUpdates", label: "Check for updates", hint: cfg.checkUpdates ? "on · once a day" : "off" },
+        { value: "checkUpdates", label: "Check for updates", hint: "checks now · also automatic once a day" },
         { value: "clear", label: "Clear cache", hint: `${c.files} PDFs, ${c.mb.toFixed(0)} MB, and saved topic lists` },
         { value: "uninstall", label: "Uninstall piraibqp", hint: "asks first; your papers are kept" },
         { value: "back", label: "Back" },
@@ -249,7 +249,7 @@ async function settingsMenu() {
     } else if (pick === "uninstall") {
       if (await uninstall()) process.exit(0);
     } else if (pick === "checkUpdates") {
-      saveSettings({ checkUpdates: !cfg.checkUpdates });
+      if (await offerUpdate({ force: true })) process.exit(0);
     } else if (pick === "writingSpace") {
       saveSettings({ writingSpace: !cfg.writingSpace });
     } else if (pick === "answerKey") {
@@ -315,20 +315,29 @@ async function spaceFlow() {
     s.message(`Adding writing space  ${dim(`${i + 1}/${files.length} · ${path.basename(file)}`)}`);
     try {
       const pages = new Pages(openPdf(fs.readFileSync(file)));
-      const qs = findQuestions(pages);
+      // IB-style papers first; any other numbered document (worksheets, Google Docs lists) with the loose reader
+      let qs = findQuestions(pages);
+      const loose = findQuestions(pages, { loose: true });
+      if (loose.length > qs.length) qs = loose;
       if (!qs.length) {
-        p.log.warn(`${path.basename(file)}: no numbered questions found ("1.", "2." in the margin), skipped.`);
+        p.log.warn(`${path.basename(file)}: no numbered questions found ("1.", "1)", "Q1"), skipped.`);
         continue;
       }
-      // multiple-choice questions (options A-D, no marks) get no lines
-      const items = qs.map((q) => ({
-        label: "",
-        marks: q.marks,
-        mcq: !q.marks && /(^|\n)\s*A\.?\s[\s\S]*\n\s*B\.?\s[\s\S]*\n\s*C\.?\s/.test(q.text),
-        lined: hasAnswerSpace(pages, q.regions),
-        regions: q.regions.map((r) => ({ ...r, file })),
-        answer: [],
-      }));
+      // marks given: 2 dotted lines per mark; no marks: plain empty space; multiple choice / own lines: nothing
+      const items = qs.map((q) => {
+        const mcq = !q.marks && /(^|\n)\s*\(?[Aa][.)]?\s[\s\S]*\n\s*\(?[Bb][.)]?\s[\s\S]*\n\s*\(?[Cc][.)]?\s/.test(q.text);
+        const lined = hasAnswerSpace(pages, q.regions);
+        return {
+          label: "",
+          marks: q.marks,
+          mcq,
+          lined,
+          blank: !q.marks && !mcq && !lined ? 110 : 0,
+          regions: q.regions.map((r) => ({ ...r, file })),
+          answer: [],
+        };
+      });
+      if (qs.preface) items.unshift({ label: "", marks: null, noSpace: true, regions: qs.preface.map((r) => ({ ...r, file })), answer: [] });
       const name = path.basename(file).replace(/\.pdf$/i, "");
       const [out] = await build(items, { title: name, file: `${name} (lines)`, outDir: path.dirname(file), answerKey: "none", space: "lines", cover: false, captions: false });
       made.push(out);
@@ -384,35 +393,36 @@ async function flow() {
 
     // topics first (a short list); subtopics only if the user wants to narrow down
     let chosen = null;
-    const themes = (syllabus?.themes || []).map((th) => ({ ...th, subs: th.subs.filter((s) => hlOnlyOk || !s.hl) })).filter((th) => th.subs.length);
-    if (themes.length) {
-      const label = (th) => `${th.key}${th.name ? `  ${th.name}` : ""}`;
-      const picked = ask(await p.multiselect({
+    const groups = topicGroups(subject.name, syllabus, hlOnlyOk);
+    let picks = []; // [{group, subs: [chosen subs]}] for the title and file name
+    if (groups.length) {
+      const sel = ask(await p.multiselect({
         message: `Topics  ${dim("(space to select, enter to confirm)")}`,
-        options: themes.map((th) => ({ value: th.key, label: `${label(th)}  ${dim(`· ${th.subs.length} subtopics`)}` })),
+        options: groups.map((g, i) => ({ value: i, label: `${g.name}  ${dim(`· ${g.subs.length} subtopics`)}` })),
         required: true,
         maxItems: 12,
-      }));
-      const sel = themes.filter((th) => picked.includes(th.key));
+      })).map((i) => groups[i]);
       const how = ask(await p.select({
         message: "Subtopics",
         options: [
-          { value: "all", label: `All subtopics of ${sel.map((th) => th.key).join(", ")}`, hint: `${sel.reduce((n, th) => n + th.subs.length, 0)} subtopics` },
+          { value: "all", label: `All subtopics${sel.length > 1 ? " of these topics" : ""}`, hint: `${sel.reduce((n, g) => n + g.subs.length, 0)} subtopics` },
           { value: "pick", label: "Let me choose subtopics" },
         ],
       }));
-      if (how === "all") chosen = new Set(sel.flatMap((th) => th.subs.map((s) => s.code)));
+      if (how === "all") picks = sel.map((g) => ({ group: g, subs: g.subs }));
       else {
-        const groups = {};
-        for (const th of sel)
-          groups[label(th)] = th.subs.map((s) => ({ value: s.code, label: `${s.code}  ${s.name}`, hint: s.hl && level.length > 1 ? "HL only" : undefined }));
-        chosen = new Set(ask(await p.groupMultiselect({
-          message: `Subtopics  ${dim("(select a topic to take all of its subtopics)")}`,
-          options: groups,
+        const opts = {};
+        for (const [gi, g] of sel.entries())
+          opts[g.name] = g.subs.map((s, si) => ({ value: `${gi}:${si}`, label: s.label, hint: s.hl && level.length > 1 ? "HL only" : undefined }));
+        const got = new Set(ask(await p.groupMultiselect({
+          message: `Subtopics  ${dim("(space to select; a topic's name selects all of it)")}`,
+          options: opts,
           maxItems: 14,
           required: true,
         })));
+        picks = sel.map((g, gi) => ({ group: g, subs: g.subs.filter((_, si) => got.has(`${gi}:${si}`)) })).filter((x) => x.subs.length);
       }
+      chosen = new Set(picks.flatMap((x) => x.subs.flatMap((s) => s.codes)));
     } else {
       p.log.warn(`No topic list could be read from the ${subject.name} guide, so questions are not filtered by topic.`);
     }
@@ -508,18 +518,18 @@ async function flow() {
     // multiple choice first (like Paper 1A), then written questions; each in syllabus order
     picked.sort((a, b) => b.mcq - a.mcq || (order.get(a.topics[0]) ?? 999) - (order.get(b.topics[0]) ?? 999) || sessionKey(b.paper.session) - sessionKey(a.paper.session));
 
-    // whole themes read better than long code lists: "Theme A, B2.1, C1.3"
+    // whole topics read better than long lists: "Number & Algebra, Vectors" / file "Algebra Vectors"
     const topicParts = [];
     const fileParts = [];
-    for (const th of syllabus?.themes || []) {
-      const subs = th.subs.filter((s) => hlOnlyOk || !s.hl).map((s) => s.code);
-      const got = subs.filter((c) => chosen?.has(c));
-      if (got.length && got.length === subs.length) {
-        topicParts.push(th.key.length <= 2 ? `Theme ${th.key}` : th.key);
-        fileParts.push(th.key.replace(/^Topic\s*/i, "T"));
+    for (const { group, subs } of picks) {
+      if (subs.length === group.subs.length) {
+        topicParts.push(group.title);
+        fileParts.push(group.short);
       } else {
-        topicParts.push(...got);
-        fileParts.push(...codeRuns(subs, got));
+        topicParts.push(...subs.map((s) => s.name));
+        const plain = subs.filter((s) => !s.curated);
+        fileParts.push(...subs.filter((s) => s.curated).map((s) => s.short));
+        if (plain.length) fileParts.push(...codeRuns(group.subs.filter((s) => !s.curated).flatMap((s) => s.codes), plain.flatMap((s) => s.codes)));
       }
     }
     const topicNote = topicParts.length > 6 ? `${topicParts.slice(0, 5).join(", ")} +${topicParts.length - 5}` : topicParts.join(", ");

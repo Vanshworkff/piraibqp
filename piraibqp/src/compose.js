@@ -126,7 +126,7 @@ function fit(font, str, size, min, width) {
 
 /** Dotted lines after a question: 2 per mark (3 marks if unknown); none for multiple choice, questions that
  *  already have answer lines, or when off. */
-const linesFor = (it, o) => (o.space && o.space !== "none" && !it.mcq && !it.lined ? 2 * (it.marks || 3) : 0);
+const linesFor = (it, o) => (o.space && o.space !== "none" && !it.mcq && !it.lined && !it.noSpace && !it.blank ? 2 * (it.marks || 3) : 0);
 const marksText = (m) => (m ? `  ·  [${m} mark${m === 1 ? "" : "s"}]` : "");
 
 /** Page 1 header: title, "30 marks · 60 min · …", topics, a name line, then a rule. Returns its height. */
@@ -199,6 +199,11 @@ async function questions(out, items, o, src, fonts) {
     }
     const lines = linesFor(it, o);
     if (lines) flow.writingBox(lines);
+    else if (it.blank && o.space && o.space !== "none") {
+      // no marks given: plain empty space, then the next question (a new page if it would not fit)
+      if (flow.y + it.blank > flow.bottom) flow.newPage();
+      else flow.y += it.blank;
+    }
     flow.y += 6;
   }
 }

@@ -49,7 +49,7 @@ to installed copies, so the app checks instead). If there is, it shows what chan
   If the install folder is not writable (for example `/opt` on Linux), it tells you which file to download instead.
 - **npx**: always runs the newest version already.
 
-Turn it off in Settings, or with `PIRAIBQP_NO_UPDATE_CHECK=1`. `piraibqp update` checks right away.
+To check right away: **Settings → Check for updates**, or `piraibqp update`.
 
 ### Without Node.js: installers
 The [GitHub releases](https://github.com/hxous11/piraibqp/releases) have standalone installers that bring their own
@@ -77,16 +77,19 @@ Type to filter, `↑↓` to move, `space` to select, `enter` to confirm, `?` (on
 `ctrl+c` to quit. The first menu offers:
 
 - **Build a practice paper** (below)
-- **Add writing space to PDFs**: drag one or more PDFs, or a folder, into the terminal and press enter. Each numbered
-  question gets a box of dotted lines after it (2 lines per mark), saved next to the original as
-  `<name> (lines).pdf`. Multiple-choice questions and questions that already have answer lines are left as they are.
+- **Add writing space to PDFs**: drag one or more PDFs, or a folder, into the terminal and press enter. It works on
+  IB papers and on any numbered document (worksheets, Google Docs lists; `1.`, `1)`, `Q1`). After each question:
+  marks given (`[2]`, `(6 marks)`) → a box of dotted lines, 2 per mark; no marks → plain empty space; multiple choice
+  or its own answer lines → nothing. Titles and instructions before question 1 are kept. Saved next to the original
+  as `<name> (lines).pdf`.
 - **Settings**
 
 ### Build a practice paper
 1. **Subject**: start typing. English-language subjects only.
 2. **Level**: HL, SL or SL + HL (HL-only subtopics are hidden for SL; duplicate SL/HL questions are dropped).
-3. **Topics**: the guide's topics or themes (e.g. *A Unity and diversity*, *Topic 1 Number and algebra*), read from
-   the latest English subject guide. Then **Subtopics**: take all of them, or choose individual ones (A1.1, SL 1.2, ...).
+3. **Topics**, then **Subtopics** (all of them, or choose). Maths has short, revision-style names written for
+   piraibqp: *Number & Algebra → Sequences & Series, Exponents & Logs, Complex Numbers…*. The sciences use their
+   guide's names (*A · Unity and diversity → A1.1 Water…*). HL-only subtopics are hidden for SL.
 4. **Marks**: the total you want, up to 150. Questions are spread across the chosen subtopics.
 5. **Duration**: 2 minutes per mark is filled in; type another number to change it.
 6. **Folder**: where the PDF goes.
@@ -109,7 +112,7 @@ row gives a different paper.
   mark, unless the question already has its own answer lines.
 - **Answer key**: after the questions, a separate PDF, or off. Markschemes are downloaded only for the papers the
   chosen questions come from, and not at all when the key is off.
-- **Check for updates**: on (default) or off.
+- **Check for updates**: checks GitHub now (it is also checked automatically once a day).
 - **Clear cache**: deletes downloaded PDFs, extracted questions, topic lists and the 3-day question history.
 
 You don't pick years or papers: piraibqp uses the current syllabus's papers, newest session first, and downloads

@@ -134,3 +134,36 @@ test("update: version compare and archive checks", async () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("topics: short maths subtopics cover every guide section", async () => {
+  const { topicGroups, cleanName } = await import("../src/topics.js");
+  const sub = (code, hl = false) => ({ code, name: `Long description of ${code}, with detail`, hl });
+  const syl = { themes: [{ key: "Topic 1", name: "Number and algebra", subs: [sub("SL 1.2"), sub("SL 1.3"), sub("SL 1.8"), sub("AHL 1.12", true), sub("AHL 1.99", true)] }] };
+  const [hl] = topicGroups("Mathematics Analysis and Approaches", syl, true);
+  assert.equal(hl.name, "Number & Algebra");
+  assert.deepEqual(hl.subs.map((s) => s.name), ["Sequences & Series", "Complex Numbers", "Long description of AHL 1.99, with detail"]);
+  assert.deepEqual(hl.subs[0].codes, ["SL 1.2", "SL 1.3", "SL 1.8"]);
+  const [sl] = topicGroups("Mathematics Analysis and Approaches", syl, false);
+  assert.deepEqual(sl.subs.map((s) => s.name), ["Sequences & Series"]);
+  assert.equal(cleanName("Basic concepts (5 hours)"), "Basic concepts");
+  const [bio] = topicGroups("Biology", { themes: [{ key: "A", name: "Unity and diversity", subs: [{ code: "A1.1", name: "Water" }] }] });
+  assert.equal(bio.name, "A · Unity and diversity");
+  assert.equal(bio.subs[0].label, "A1.1  Water");
+});
+
+test("writing space: any numbered document is read (lists, '1)', marks or none)", async () => {
+  const { PDFDocument, StandardFonts } = await import("pdf-lib");
+  const { Pages, openPdf } = await import("../src/pdf.js");
+  const { findQuestions } = await import("../src/extract/paper.js");
+  const d = await PDFDocument.create();
+  const f = await d.embedFont(StandardFonts.Helvetica);
+  const pg = d.addPage([612, 792]);
+  const t = (s, x, y) => pg.drawText(s, { x, y: 792 - y, size: 11, font: f });
+  t("Homework", 72, 60);
+  t("1)", 90, 100); t("Define cost.", 108, 100);
+  t("2)", 90, 114); t("Bureaucracy[2]", 108, 114);
+  t("3)", 90, 128); t("Discuss growth. (6 marks)", 108, 128);
+  const qs = findQuestions(new Pages(openPdf(await d.save())), { loose: true });
+  assert.deepEqual(qs.map((q) => [q.label, q.marks]), [["1", null], ["2", 2], ["3", 6]]);
+  assert.ok(qs.preface?.length, "text before question 1 is kept");
+});
