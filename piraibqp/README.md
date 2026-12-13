@@ -40,7 +40,7 @@ No browser is needed: piraibqp reads the site over plain HTTPS. (Versions up to 
 deletes the copy they downloaded.)
 
 ### Updates
-Once a day, when it starts, piraibqp asks GitHub whether there is a newer release (a GitHub release cannot reach out
+Every time it starts, piraibqp asks GitHub whether there is a newer release (a GitHub release cannot reach out
 to installed copies, so the app checks instead). If there is, it shows what changed and offers to update:
 
 - **npm `-g` install**: runs `npm install -g piraibqp@<new version>` for you.
@@ -112,7 +112,7 @@ row gives a different paper.
   mark, unless the question already has its own answer lines.
 - **Answer key**: after the questions, a separate PDF, or off. Markschemes are downloaded only for the papers the
   chosen questions come from, and not at all when the key is off.
-- **Check for updates**: checks GitHub now (it is also checked automatically once a day).
+- **Check for updates**: checks GitHub now (it is also checked every time piraibqp starts).
 - **Clear cache**: deletes downloaded PDFs, extracted questions, topic lists and the 3-day question history.
 
 You don't pick years or papers: piraibqp uses the current syllabus's papers, newest session first, and downloads

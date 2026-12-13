@@ -1,4 +1,4 @@
-// Update check: once a day, ask GitHub for the latest release of piraibqp. If it is newer, the app offers
+// Update check: on every start, ask GitHub for the latest release of piraibqp. If it is newer, the app offers
 // to update itself:
 //   - npm install           -> runs `npm install -g piraibqp@<version>`
 //   - standalone installer  -> downloads the release's app archive, checks its SHA-256 against the
@@ -29,43 +29,59 @@ export function newer(a, b) {
   return false;
 }
 
-async function get(url, { json = false, max = 80 * 1024 * 1024, timeout = 4000 } = {}) {
+async function get(url, { json = false, max = 80 * 1024 * 1024, timeout = 4000, etag = null, meta = {} } = {}) {
   const u = new URL(url);
   if (u.protocol !== "https:" || !ALLOWED_HOSTS.has(u.host)) throw new Error(`refusing to download from ${u.host}`);
-  const r = await fetch(url, {
-    headers: { "User-Agent": "piraibqp-updater", Accept: json ? "application/vnd.github+json" : "application/octet-stream" },
-    redirect: "follow",
-    signal: AbortSignal.timeout(timeout),
-  });
+  const headers = { "User-Agent": "piraibqp-updater", Accept: json ? "application/vnd.github+json" : "application/octet-stream" };
+  if (etag) headers["If-None-Match"] = etag;
+  const r = await fetch(url, { headers, redirect: "follow", signal: AbortSignal.timeout(timeout) });
   if (!ALLOWED_HOSTS.has(new URL(r.url).host)) throw new Error(`download redirected to ${new URL(r.url).host}`);
+  meta.etag = r.headers.get("etag");
+  if (r.status === 304) return null; // unchanged since the last check
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   const buf = Buffer.from(await r.arrayBuffer());
   if (buf.length > max) throw new Error("download too large");
   return json ? JSON.parse(buf.toString("utf8")) : buf;
 }
 
-/** The latest release if it is newer than `current` (checked at most once a day): {version, notes, assets, url} | null */
+/**
+ * The latest release if it is newer than `current`: {version, notes, assets, url} | null.
+ * GitHub is asked on every start (a quick conditional request: "anything new since this ETag?"), so a release
+ * is offered as soon as it is out. If you said "not now" to a version, it is not offered again for a day
+ * (force: always).
+ */
 export async function checkForUpdate(current, { force = false } = {}) {
   if (process.env.PIRAIBQP_NO_UPDATE_CHECK) return null;
   const file = sub("index", "update.json");
   let info = readJSON(file, null);
-  if (force || !info || Date.now() - (info.checked || 0) > DAY) {
-    try {
-      const rel = await get(API, { json: true, max: 2 * 1024 * 1024, timeout: 3000 });
-      if (rel.draft || rel.prerelease) return null;
+  try {
+    const meta = {};
+    const rel = await get(API, { json: true, max: 2 * 1024 * 1024, timeout: 3000, etag: info?.etag, meta });
+    if (rel && !rel.draft && !rel.prerelease) {
       info = {
         checked: Date.now(),
+        etag: meta.etag || null,
         version: String(rel.tag_name || "").replace(/^v/, ""),
         notes: String(rel.body || "").split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 6).join("\n"),
         url: String(rel.html_url || `https://github.com/${REPO}/releases/latest`),
         assets: (rel.assets || []).map((a) => ({ name: String(a.name), url: String(a.browser_download_url), size: a.size })),
+        declined: info?.declined || null,
       };
       writeJSON(file, info);
-    } catch {
-      return null; // offline or GitHub busy: try again next start
     }
+  } catch {
+    // offline or GitHub busy: use what the last check found
   }
-  return info?.version && /^\d+\.\d+\.\d+$/.test(info.version) && newer(info.version, current) ? info : null;
+  if (!info?.version || !/^\d+\.\d+\.\d+$/.test(info.version) || !newer(info.version, current)) return null;
+  if (!force && info.declined?.version === info.version && Date.now() - info.declined.at < DAY) return null;
+  return info;
+}
+
+/** The user said "not now" to this version: ask again tomorrow. */
+export function snooze(version) {
+  const file = sub("index", "update.json");
+  const info = readJSON(file, null);
+  if (info) writeJSON(file, { ...info, declined: { version, at: Date.now() } });
 }
 
 /** How this copy was installed: "bundle" | "npm-global" | "npm-local" | "npx" | "other" */

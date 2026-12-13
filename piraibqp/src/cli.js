@@ -12,7 +12,7 @@ import { Library, sessionKey, sessionYear } from "./library.js";
 import { dataDir, PKG_DIR, readJSON, saveSettings, settings, sub, writeJSON } from "./paths.js";
 import { BASE, SiteError } from "./site.js";
 import { topicGroups } from "./topics.js";
-import { applyUpdate, canSelfUpdate, checkForUpdate, manualHint } from "./update.js";
+import { applyUpdate, canSelfUpdate, checkForUpdate, manualHint, snooze } from "./update.js";
 
 const VERSION = readJSON(path.join(PKG_DIR, "package.json"), {}).version;
 const dim = (s) => `\x1b[2m${s}\x1b[22m`;
@@ -152,7 +152,7 @@ function rememberUsed(ids) {
 }
 const qid = (q) => `${q.paper.slug}#${q.label}`;
 
-/** Once a day: is there a newer release on GitHub? Offer to update. Returns true if the app should exit. */
+/** On every start: is there a newer release on GitHub? Offer to update. Returns true if the app should exit. */
 async function offerUpdate({ force = false } = {}) {
   const info = await checkForUpdate(VERSION, { force });
   if (!info) {
@@ -165,7 +165,10 @@ async function offerUpdate({ force = false } = {}) {
     return false;
   }
   const yes = await p.confirm({ message: `Update to ${info.version} now?`, initialValue: true });
-  if (yes !== true) return false;
+  if (yes !== true) {
+    snooze(info.version);
+    return false;
+  }
   const s = p.spinner();
   s.start(progressLine("Updating", 0));
   try {
@@ -236,7 +239,7 @@ async function settingsMenu() {
         { value: "outDir", label: "Save papers to", hint: tilde(cfg.outDir) },
         { value: "writingSpace", label: "Writing space", hint: cfg.writingSpace ? "on · 2 dotted lines per mark" : "off" },
         { value: "answerKey", label: "Answer key", hint: key[cfg.answerKey] },
-        { value: "checkUpdates", label: "Check for updates", hint: "checks now · also automatic once a day" },
+        { value: "checkUpdates", label: "Check for updates", hint: "checks now · also checked every start" },
         { value: "clear", label: "Clear cache", hint: `${c.files} PDFs, ${c.mb.toFixed(0)} MB, and saved topic lists` },
         { value: "uninstall", label: "Uninstall piraibqp", hint: "asks first; your papers are kept" },
         { value: "back", label: "Back" },

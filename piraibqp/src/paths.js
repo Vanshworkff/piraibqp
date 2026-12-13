@@ -62,7 +62,7 @@ const DEFAULT_SETTINGS = {
   outDir: path.join(os.homedir(), "Documents", "IB practice papers"),
   answerKey: "appended",
   writingSpace: true, // boxed dotted lines after each written question, 2 per mark
-  // look for a newer GitHub release once a day
+  // look for a newer GitHub release when piraibqp starts
   cacheMB: 200,
 };
 

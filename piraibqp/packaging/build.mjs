@@ -139,14 +139,14 @@ SETTINGS (press ? on the first menu)
   Save papers to   default folder (Documents/IB practice papers)
   Writing space    on/off: dotted lines after each written question, 2 per mark
   Answer key       after the questions / separate PDF / off
-  Check for updates  check now (also automatic, once a day)
+  Check for updates  check now (also checked every start)
   Clear cache      delete downloaded PDFs and saved topic lists
 
 GOOD TO KNOW
   - Needs an internet connection (no browser needed).
   - The first paper of a subject takes a minute or two (PDFs are downloaded once);
     later ones are quick. Questions used in the last 3 days are not repeated.
-  - Updates: once a day piraibqp checks GitHub for a new version and offers to
+  - Updates: when it starts, piraibqp checks GitHub for a new version and offers to
     install it (your settings and cache are kept). Settings > Check for updates
     checks right away.
   - Other commands: piraibqp refresh | cache [clear] | where | update | --help
