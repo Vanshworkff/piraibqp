@@ -130,18 +130,41 @@ function pickByMarks(qs, target, laneOf = (q) => q.topics[0] || "?", fit = () =>
   return out;
 }
 
+/** "Paper 1", "Paper 2"... a question's paper type ("1A"/"1B" are both paper 1 parts but kept apart). */
+const typeOf = (q) => (q.mcq ? "MCQ" : `P${q.paper.meta.paper || "?"}`);
+
 /**
- * Like an exam: multiple choice is about 30% of the marks when there are written questions too (old papers have
- * many one-mark questions, which would otherwise fill the paper).
+ * Pick across every paper type that has matching questions, like a mock exam: multiple choice is about 30% of
+ * the marks (old papers have many one-mark questions, which would otherwise fill the paper), the rest is shared
+ * evenly between the written paper types (paper 1B, 2, 3...), and marks a type cannot fill go to the others.
  */
-function pickMixed(qs, target, laneOf, fit) {
+function pickAcrossTypes(qs, target, laneOf, fit) {
   const marks = (l) => l.reduce((n, q) => n + (q.marks || 1), 0);
-  const mcq = qs.filter((q) => q.mcq);
-  const written = qs.filter((q) => !q.mcq);
-  if (!mcq.length || !written.length) return pickByMarks(qs, target, laneOf, fit);
-  const mcqTarget = Math.min(marks(mcq), Math.max(target - marks(written), Math.round(target * 0.3)));
-  const a = mcqTarget > 0 ? pickByMarks(mcq, mcqTarget, laneOf, fit) : [];
-  return [...a, ...pickByMarks(written, target - marks(a), laneOf, fit)];
+  const groups = new Map();
+  for (const q of qs) {
+    const t = typeOf(q);
+    if (!groups.has(t)) groups.set(t, []);
+    groups.get(t).push(q);
+  }
+  if (groups.size < 2) return pickByMarks(qs, target, laneOf, fit);
+  const written = [...groups.keys()].filter((t) => t !== "MCQ");
+  const share = new Map();
+  const mcq = groups.get("MCQ");
+  if (mcq) share.set("MCQ", Math.min(marks(mcq), written.length ? Math.round(target * 0.3) : target));
+  // the rest, evenly over the written types; what one cannot fill is passed on (smallest supply first)
+  let left = target - (share.get("MCQ") || 0);
+  const bySupply = written.sort((x, y) => marks(groups.get(x)) - marks(groups.get(y)));
+  bySupply.forEach((t, i) => {
+    const s = Math.min(marks(groups.get(t)), Math.round(left / (bySupply.length - i)));
+    share.set(t, s);
+    left -= s;
+  });
+  if (left > 0 && mcq) share.set("MCQ", Math.min(marks(mcq), share.get("MCQ") + left));
+  const out = [];
+  for (const [t, m] of share) if (m > 0) out.push(...pickByMarks(groups.get(t), m, laneOf, fit));
+  const short = target - marks(out);
+  if (short > 0) out.push(...pickByMarks(qs.filter((q) => !out.includes(q)), short, laneOf, fit));
+  return out;
 }
 
 function openFile(file) {
@@ -460,8 +483,10 @@ async function flow() {
     const hlOnlyOk = level.includes("HL");
 
     // 4. papers of every year the site has; the search reads only as many as it needs (see search.js)
-    // (before the current syllabus, paper 3 was the options paper: topics that are no longer taught)
-    const papers = lib.papers(entries, level, { acq }).filter((e) => acq || !syllabus?.year || e.meta.paper !== "3" || sessionYear(e.session) >= syllabus.year);
+    const papers = lib.papers(entries, level, { acq });
+    // before the current syllabus, paper 3 was the options paper: some options are now core topics (e.g. rigid
+    // bodies), others are no longer taught, so a question from one counts only if its main subtopic was chosen
+    const oldOption = (q) => !!syllabus?.year && q.paper.meta.paper === "3" && sessionYear(q.paper.session) < syllabus.year;
     if (!papers.length) throw new Error(`No ${acq ? "" : "English "}${level.join("/")} papers are listed for ${subject.name}.`);
     const queue = new PaperQueue(papers, sessionKey);
 
@@ -473,7 +498,7 @@ async function flow() {
       if (acq) return lib.languageItems(list).filter((q) => !chosen || chosen.has(q.kind));
       let qs = lib.questions(list, syllabus);
       // a question belongs to the chosen subtopics if its main subtopic is one, or 30% of its marks are
-      if (chosen) qs = qs.filter((q) => chosen.has(q.topics[0]) || shareOf(q) >= 0.3);
+      if (chosen) qs = qs.filter((q) => chosen.has(q.topics[0]) || (!oldOption(q) && shareOf(q) >= 0.3));
       if (level.length > 1) {
         const seen = new Set();
         qs = qs.filter((q) => {
@@ -499,13 +524,20 @@ async function flow() {
     const MAX_FETCH = 60; // new papers per build at most: about a minute of downloads
     // a paper should mix years: keep reading until the matching questions come from at least 5 different years
     const wantYears = Math.min(5, new Set(papers.map((e) => sessionYear(e.session))).size);
+    // every paper type (paper 1, 2, 3...) is searched: at least 2 papers of each before the search may stop
+    const unseenTypes = () => {
+      const read = new Map();
+      for (const e of finder.used) read.set(e.meta.paper || "?", (read.get(e.meta.paper || "?") || 0) + 1);
+      return new Set(queue.queue.map((e) => e.meta.paper || "?").filter((t) => (read.get(t) || 0) < 2));
+    };
     const yearsOf = (qs) => new Set(qs.filter((q) => !recent.has(qid(q))).map((q) => sessionYear(q.paper.session))).size;
     const findUntil = (want) => {
       finder.want = want;
       finder.chain = finder.chain.catch(() => {}).then(async () => {
         finder.qs = match(finder.used);
-        while (queue.size && finder.fetched < MAX_FETCH && (freshMarks(finder.qs) < finder.want || (chosen && yearsOf(finder.qs) < wantYears))) {
-          const batch = queue.next(4);
+        while (queue.size && finder.fetched < MAX_FETCH && (freshMarks(finder.qs) < finder.want || (chosen && (yearsOf(finder.qs) < wantYears || unseenTypes().size)))) {
+          const unseen = chosen ? unseenTypes() : new Set();
+          const batch = queue.next(4, (e) => unseen.has(e.meta.paper || "?"));
           finder.fetched += batch.length;
           finder.used.push(...batch);
           const res = await lib.prepare(batch.flatMap((e) => [e, e.texts]), () => finder.onProgress?.());
@@ -618,13 +650,13 @@ async function flow() {
     const unusedMarks = marksOf(unused);
     const laneOf = acq ? (q) => q.kind : (q) => q.topics.find((c) => !chosen || chosen.has(c)) || q.topics[0] || "?";
     const picked = unusedMarks >= marks
-      ? pickMixed(unused, marks, laneOf, shareOf)
-      : [...unused, ...pickMixed(qs.filter((q) => recent.has(qid(q))), marks - unusedMarks, laneOf, shareOf)];
+      ? pickAcrossTypes(unused, marks, laneOf, shareOf)
+      : [...unused, ...pickAcrossTypes(qs.filter((q) => recent.has(qid(q))), marks - unusedMarks, laneOf, shareOf)];
     const repeats = picked.filter((q) => recent.has(qid(q))).length;
     if (repeats) p.log.info(`${repeats} ${repeats > 1 ? "questions were" : "question was"} also in a paper from the last 14 days: there were not enough new ones.`);
     const order = new Map((syllabus?.themes || []).flatMap((t) => t.subs).map((s, i) => [s.code, i]));
-    // multiple choice first (like Paper 1A), then written questions; each in syllabus order
-    picked.sort((a, b) => b.mcq - a.mcq || (order.get(laneOf(a)) ?? 999) - (order.get(laneOf(b)) ?? 999) || sessionKey(b.paper.session) - sessionKey(a.paper.session) || String(a.label).localeCompare(String(b.label), "en", { numeric: true }));
+    // like a mock exam: multiple choice, then each paper type in turn (paper 1B, 2, 3...), each in syllabus order
+    picked.sort((a, b) => b.mcq - a.mcq || typeOf(a).localeCompare(typeOf(b), "en", { numeric: true }) || (order.get(laneOf(a)) ?? 999) - (order.get(laneOf(b)) ?? 999) || sessionKey(b.paper.session) - sessionKey(a.paper.session) || String(a.label).localeCompare(String(b.label), "en", { numeric: true }));
 
     // whole topics read better than long lists: "Number & Algebra, Vectors" / file "Algebra Vectors"
     const topicParts = [];

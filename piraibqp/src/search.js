@@ -62,12 +62,16 @@ export class PaperQueue {
     return out;
   }
 
-  /** The next k papers in line, skipping over kinds that have held nothing matching in 2+ papers. */
-  next(k) {
+  /**
+   * The next k papers in line, skipping over kinds that have held nothing matching in 2+ papers. prefer(p): papers
+   * to take first wherever they are in the queue (a paper type not looked at yet).
+   */
+  next(k, prefer = () => false) {
     const window = this.queue.slice(0, Math.max(k * 6, 12));
+    for (const p of this.queue) if (prefer(p) && !window.includes(p)) window.push(p);
     const score = (p) => {
       const y = this.yieldOf.get(kindOf(p));
-      return y && y.n >= 2 && y.marks === 0 ? 0 : 1;
+      return (prefer(p) ? 2 : 0) + (y && y.n >= 2 && y.marks === 0 ? 0 : 1);
     };
     const pick = window.map((p, i) => ({ p, i, s: score(p) })).sort((a, b) => b.s - a.s || a.i - b.i).slice(0, k).map((x) => x.p);
     this.queue = this.queue.filter((p) => !pick.includes(p));

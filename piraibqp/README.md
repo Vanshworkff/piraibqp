@@ -112,9 +112,10 @@ paper. Only when there are not enough new ones are some of them used again, and 
 You don't pick years or papers: piraibqp searches **every year the site has** (often 2010 to now), but downloads only
 as many papers as it needs (two at a time, at most 60 per build). Papers already on your computer are searched
 first; new ones are taken spread over the years (newest, oldest, middle, ...) and mixing paper 1, 2 and 3, and it
-keeps going until there are enough matching questions from at least 5 different years. Kinds of paper that hold
-nothing on your topics are skipped, and multiple choice is kept to about 30% of the marks. Paper 3 from before the
-current syllabus (the old options papers) is left out. The first build of a subject takes a minute or so; later ones
+keeps going until there are enough matching questions from at least 5 different years. Every paper type (paper 1,
+2, 3...) is searched for your topics, and the paper you get mixes them like a mock exam: multiple choice about 30% of
+the marks, the rest shared between the written paper types, in that order. Old paper 3s (the options papers from
+before the current syllabus) are used only for questions whose main topic is one you chose. The first build of a subject takes a minute or so; later ones
 reuse what was downloaded, and every build adds a few more years to what is on your computer.
 
 ### Subjects
