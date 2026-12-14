@@ -129,6 +129,7 @@ HOW TO USE
   The first menu asks what you want to do:
     Build a practice paper     subject > level (SL/HL) > topics/subtopics > how many
                                marks > duration (2 min per mark, editable) > folder
+                               (Language B / ab initio: reading or writing instead of topics)
     Add writing space to PDFs  drag PDF files or a folder into the window, press enter;
                                each question gets a box of dotted lines (2 per mark),
                                saved as "<name> (lines).pdf" next to the original
@@ -137,15 +138,19 @@ HOW TO USE
 
 SETTINGS (press ? on the first menu)
   Save papers to   default folder (Documents/IB practice papers)
-  Writing space    on/off: dotted lines after each written question, 2 per mark
+  Writing space    after each part / after the whole question / off; 2 lines per mark
+  Keep downloaded papers  up to 200 MB / 500 MB / 1 GB / 2 GB
   Answer key       after the questions / separate PDF / off
   Check for updates  check now (also checked every start)
   Clear cache      delete downloaded PDFs and saved topic lists
 
 GOOD TO KNOW
   - Needs an internet connection (no browser needed).
-  - The first paper of a subject takes a minute or two (PDFs are downloaded once);
-    later ones are quick. Questions used in the last 3 days are not repeated.
+  - Questions come from every year the site has (often 2010 to now), but only the
+    papers needed are downloaded. The first paper of a subject takes a minute or so
+    (PDFs are downloaded once); later ones are quick. Questions used in the last 14 days are not repeated
+    unless there are not enough new ones.
+  - If dl.ibdocs.re does not answer, the mirror repo.ibdocs.re is used.
   - Updates: when it starts, piraibqp checks GitHub for a new version and offers to
     install it (your settings and cache are kept). Settings > Check for updates
     checks right away.

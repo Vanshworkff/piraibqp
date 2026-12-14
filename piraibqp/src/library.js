@@ -4,7 +4,8 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { buildModel, classify } from "./classify.js";
+import { buildModel, classifyQuestion, MODEL_VERSION } from "./classify.js";
+import { contentRegions, findSections, linesForWords } from "./extract/language.js";
 import { findAnswers } from "./extract/markscheme.js";
 import { metaFromTitle, pairKey } from "./extract/meta.js";
 import { findQuestions } from "./extract/paper.js";
@@ -15,9 +16,12 @@ import { parseGuide } from "./syllabus.js";
 
 const DAY = 864e5;
 const TOPIC_DAYS = 30; // a subject's topics/subtopics (from its guide)
-const LIST_DAYS = 30; // a subject's list of papers (new sessions appear twice a year; "Clear cache" re-reads)
+const LIST_DAYS = 14; // a subject's list of papers (new sessions appear twice a year; "Clear cache" re-reads)
 const EXTRACT_VERSION = 3;
-const INDEX_VERSION = 3;
+const LANG_VERSION = 2;
+// a reading text the IB removed from the published paper cannot be practised
+const REMOVED = /(removed|supprimé|eliminado|entfernt|rimosso|verwijderd)[^.]{0,40}(copyright|droits d.auteur|derechos de autor|urheberrecht|diritti d.autore|auteursrecht)/i; // extra fields for language acquisition documents (sections, whole pages)
+const INDEX_VERSION = 4;
 const LANGUAGE_COURSE = / (A Literature|A Language and Literature|A1|A2|B|ab initio)$/i;
 
 const fileId = (slug) => {
@@ -26,6 +30,9 @@ const fileId = (slug) => {
 };
 
 export const isEnglishSubject = (name) => /^english\b/i.test(name) || !LANGUAGE_COURSE.test(name);
+/** Language acquisition (Language B, ab initio): papers in the language itself, practised by skill. */
+export const isAcquisition = (name) => / (B|ab initio)$/i.test(name);
+const listed = (name) => isAcquisition(name) || isEnglishSubject(name);
 
 const sessionKey = (s) => {
   const m = (s || "").match(/(May|November) (\d{4})/);
@@ -37,6 +44,9 @@ const fresh = (obj, days) => obj && Date.now() - (obj.synced || 0) < days * DAY;
 export class Library {
   constructor() {
     this.site = null;
+    this.docs = new Map(); // extracted documents read from disk once per run
+    this.tags = null; // {file, key, map: Map(question id -> {codes, share}), dirty}
+    this.touched = new Set(); // PDFs used in this run: never trimmed from the cache while it runs
   }
 
   async browser() {
@@ -45,7 +55,7 @@ export class Library {
   }
 
   async close() {
-    await this.site?.close();
+    this.saveTags();
     this.site = null;
   }
 
@@ -57,10 +67,10 @@ export class Library {
       idx = { synced: Date.now(), list: await (await this.browser()).subjects() };
       writeJSON(file, idx);
     }
-    return idx.list.filter((s) => isEnglishSubject(s.name)).sort((a, b) => a.name.localeCompare(b.name));
+    return idx.list.filter((s) => listed(s.name)).map((s) => ({ ...s, acq: isAcquisition(s.name) })).sort((a, b) => a.name.localeCompare(b.name));
   }
 
-  // ---------- documents of a subject (English only)
+  // ---------- documents of a subject (English only; language acquisition: in the language, no listening papers)
   async listing(subject, { refresh = false } = {}) {
     const file = sub("index", "subjects", `${fileId(subject.slug)}.json`);
     let idx = readJSON(file, null);
@@ -78,15 +88,31 @@ export class Library {
         entries: entries.map((e) => ({ ...e, meta: metaFromTitle(e.title) })) };
       writeJSON(file, idx);
     }
-    return idx.entries.filter((e) => e.meta.language === "English" && e.session);
+    const acq = isAcquisition(subject.name);
+    return idx.entries.filter((e) => e.session && (acq ? e.meta.part !== "listening" : e.meta.language === "English"));
   }
 
-  /** Question papers (with their markscheme entry) for the chosen levels. */
-  papers(entries, levels) {
+  /**
+   * Question papers (with their markscheme entry) for the chosen levels. Language acquisition: each paper
+   * gets a role, "reading" (with its text booklet) or "writing"; listening papers and lone text booklets go.
+   */
+  papers(entries, levels, { acq = false } = {}) {
     const ms = new Map(entries.filter((e) => e.meta.kind === "markscheme").map((e) => [pairKey(e.meta, e.session), e]));
+    const texts = new Map(entries.filter((e) => e.meta.kind === "paper" && e.meta.part === "texts").map((e) => [pairKey(e.meta, e.session), e]));
+    const tag = (e) => (e && acq ? { ...e, acq } : e);
     return entries
       .filter((e) => e.meta.kind === "paper" && (!e.meta.level || levels.includes(e.meta.level)))
-      .map((e) => ({ ...e, ms: ms.get(pairKey(e.meta, e.session)) || null }))
+      .filter((e) => !acq || (e.meta.part !== "texts" && e.meta.part !== "listening"))
+      .map((e) => {
+        const key = pairKey(e.meta, e.session);
+        const out = { ...tag(e), ms: tag(ms.get(key)) || null };
+        if (acq) {
+          out.texts = tag(texts.get(key)) || null;
+          out.role = e.meta.part === "reading" || out.texts ? "reading" : "writing";
+        }
+        return out;
+      })
+      .filter((e) => !acq || e.role === "writing" || e.texts)
       .sort((a, b) => sessionKey(b.session) - sessionKey(a.session) || (a.meta.paper || "").localeCompare(b.meta.paper || ""));
   }
 
@@ -95,19 +121,20 @@ export class Library {
   async syllabus(subject, { refresh = false, maxYear = 9999 } = {}) {
     const file = sub("index", "syllabus", `${fileId(subject.slug)}.json`);
     const old = readJSON(file, null);
-    if (old?.synced && !refresh && fresh(old, TOPIC_DAYS)) return old; // topic index: re-read monthly
+    // topic index: re-read monthly, or at once when the matching method changed (the model is rebuilt from the guide)
+    if (old?.synced && !refresh && fresh(old, TOPIC_DAYS) && old.modelV === MODEL_VERSION) return old;
     let guide, bytes;
     try {
       guide = await this.latestGuide(subject.name, maxYear, refresh || !!old);
       if (!guide) return old;
       bytes = await (await this.browser()).download(guide.slug);
     } catch (e) {
-      if (old) return old; // offline or site busy: yesterday's topics are fine
+      if (old) return old; // offline or site busy: the saved topics are fine
       throw e;
     }
     const parsed = parseGuide(new Pages(openPdf(bytes)));
     if (!parsed) return old;
-    const syl = { synced: Date.now(), guide: guide.title, year: guide.year, themes: parsed.themes.map((t) => ({ ...t, subs: t.subs.map(({ text, ...s }) => s) })), model: buildModel(parsed.themes) };
+    const syl = { synced: Date.now(), modelV: MODEL_VERSION, guide: guide.title, year: guide.year, themes: parsed.themes.map((t) => ({ ...t, subs: t.subs.map(({ text, ...s }) => s) })), model: buildModel(parsed.themes) };
     writeJSON(file, syl);
     return syl;
   }
@@ -141,17 +168,21 @@ export class Library {
 
   async pdf(slug) {
     const p = this.pdfPath(slug);
+    this.touched.add(p);
     if (fs.existsSync(p)) {
       const now = new Date();
       fs.utimesSync(p, now, now);
       return p;
     }
-    fs.writeFileSync(p, await (await this.browser()).download(slug));
+    const bytes = await (await this.browser()).download(slug);
+    const tmp = `${p}.${process.pid}.part`; // a cut-off download never looks like a cached PDF
+    fs.writeFileSync(tmp, bytes);
+    fs.renameSync(tmp, p);
     return p;
   }
 
-  trimCache(keep = new Set()) {
-    const cap = settings().cacheMB * 1024 * 1024;
+  trimCache(keep = this.touched) {
+    const cap = settings().cacheLimitMB * 1024 * 1024;
     const dir = path.dirname(this.pdfPath("x"));
     const files = fs.readdirSync(dir).filter((f) => f.endsWith(".pdf"))
       .map((f) => ({ f: path.join(dir, f), ...fs.statSync(path.join(dir, f)) }))
@@ -171,16 +202,22 @@ export class Library {
 
   clearCache() {
     fs.rmSync(path.dirname(this.pdfPath("x")), { recursive: true, force: true });
+    this.docs.clear();
   }
 
   // ---------- extraction (cached per document as JSON)
-  extracted(slug) {
-    const x = readJSON(sub("index", "docs", `${fileId(slug)}.json`), null);
-    return x && x.v === EXTRACT_VERSION ? x : null;
+  extracted(slug, acq = false) {
+    let x = this.docs.get(slug);
+    if (x === undefined) {
+      x = readJSON(sub("index", "docs", `${fileId(slug)}.json`), null);
+      if (!x || x.v !== EXTRACT_VERSION) x = null;
+      if (x) this.docs.set(slug, x);
+    }
+    return x && (!acq || x.lang === LANG_VERSION) ? x : null;
   }
 
   async extract(entry) {
-    const have = this.extracted(entry.slug);
+    const have = this.extracted(entry.slug, entry.acq);
     if (have) return have;
     const bytes = fs.readFileSync(await this.pdf(entry.slug));
     const pages = new Pages(openPdf(bytes));
@@ -188,7 +225,17 @@ export class Library {
     out.sizes = Array.from({ length: pages.n }, (_, i) => [pages.get(i).w, pages.get(i).h]);
     if (entry.meta.kind === "markscheme") out.ms = findAnswers(pages);
     else out.questions = findQuestions(pages);
+    if (entry.acq) {
+      // sections ("Text A"...) with their marks, and the whole content pages (writing tasks, criteria)
+      out.lang = LANG_VERSION;
+      out.sections = findSections(pages).map(({ text, ...s }) => ({ ...s, total: Number(text.match(/\bTotal\b[\s|:]*(\d{1,3})\b/i)?.[1]) || null, count: questionCount(text), removed: REMOVED.test(text) }));
+      const first = out.questions?.[0]?.regions[0]?.page;
+      out.content = contentRegions(pages, { fromPage: entry.meta.kind === "markscheme" ? 1 : first ?? 1 });
+      out.count = questionCount(out.content.map((r) => pages.textIn(r.page, r.y0, r.y1)).join("\n"));
+      if (entry.meta.kind !== "markscheme") out.lines = linesForWords(out.content.map((r) => pages.textIn(r.page, r.y0, r.y1)).join(" "), entry.meta.level);
+    }
     writeJSON(sub("index", "docs", `${fileId(entry.slug)}.json`), out);
+    this.docs.set(entry.slug, out);
     return out;
   }
 
@@ -197,7 +244,7 @@ export class Library {
    * entries: papers or markscheme entries. progress(done, total).
    */
   async prepare(entries, progress = () => {}) {
-    const todo = [...new Map(entries.filter(Boolean).filter((e) => !this.extracted(e.slug)).map((e) => [e.slug, e])).values()];
+    const todo = [...new Map(entries.filter(Boolean).filter((e) => !this.extracted(e.slug, e.acq)).map((e) => [e.slug, e])).values()];
     let done = 0;
     const failed = [];
     let stop = null;
@@ -220,9 +267,34 @@ export class Library {
     return { fetched: total - failed.length, failed };
   }
 
-  /** All questions of the given papers, tagged with syllabus subtopics. */
-  /** topicsOf: optional Map(question id -> subtopics) reused between calls (classifying is the slow part). */
-  questions(papers, syllabus, topicsOf = new Map()) {
+  // ---------- subtopic tags, saved per subject (only re-done when the guide or the matching method changes)
+  useTags(subject, syllabus) {
+    this.saveTags();
+    const file = sub("index", "tags", `${fileId(subject.slug)}.json`);
+    const key = syllabus ? `${MODEL_VERSION}|${syllabus.synced}|${syllabus.guide}` : null;
+    const saved = readJSON(file, null);
+    this.tags = { file, key, map: new Map(saved?.key === key && key ? Object.entries(saved.tags || {}) : []), dirty: false };
+  }
+
+  saveTags() {
+    if (!this.tags?.dirty || !this.tags.key) return;
+    writeJSON(this.tags.file, { key: this.tags.key, tags: Object.fromEntries(this.tags.map) });
+    this.tags.dirty = false;
+  }
+
+  tagsOf(id, syllabus, text, marks, allow) {
+    if (!this.tags) this.tags = { file: null, key: null, map: new Map(), dirty: false };
+    let t = this.tags.map.get(id);
+    if (!Array.isArray(t?.codes) || !t.share || typeof t.share !== "object") {
+      t = syllabus ? classifyQuestion(syllabus.model, text, marks, allow) : { codes: [], share: {} };
+      this.tags.map.set(id, t);
+      this.tags.dirty = true;
+    }
+    return t;
+  }
+
+  /** All questions of the given papers, tagged with syllabus subtopics ({codes, share} by marks). */
+  questions(papers, syllabus) {
     const out = [];
     // SL papers can only be about SL content: never tag them with HL-only subtopics
     const slCodes = syllabus ? new Set(syllabus.themes.flatMap((t) => t.subs).filter((s) => !s.hl).map((s) => s.code)) : null;
@@ -233,22 +305,71 @@ export class Library {
       const mcq = /^1A?$/.test(p.meta.paper || "") && x.questions.length >= 20 && x.questions.every((q) => !q.marks);
       for (const q of x.questions) {
         const answer = ms ? (ms.cells?.[q.label] ? [{ ...ms.cells[q.label], cell: true }] : ms.rows?.[q.label] || []) : [];
+        const id = `${p.slug}#${q.label}`;
+        const marks = q.marks ?? (mcq ? 1 : null);
+        const tags = this.tagsOf(id, syllabus, q.text, marks, p.meta.level === "SL" ? slCodes : null);
         out.push({
-          id: `${p.slug}#${q.label}`,
+          id,
           mcq: mcq || !!answer[0]?.cell,
           paper: p,
           label: q.label,
-          marks: q.marks ?? (mcq ? 1 : null),
+          marks,
           regions: q.regions,
           text: q.text,
           answer,
           answerHeader: ms?.header && answer.length && !answer[0].cell ? ms.header : null,
-          topics: topicsOf.get(`${p.slug}#${q.label}`) ?? topicsOf.set(`${p.slug}#${q.label}`, syllabus ? classify(syllabus.model, q.text, p.meta.level === "SL" ? slCodes : null) : []).get(`${p.slug}#${q.label}`),
+          topics: tags.codes,
+          share: tags.share,
         });
       }
     }
     return out;
   }
+
+  /**
+   * Language acquisition items: a reading text with its questions ("Text A"), or a whole writing paper.
+   * Regions carry the document they come from (questions and texts are separate PDFs).
+   */
+  languageItems(papers) {
+    const out = [];
+    const on = (doc, regions) => regions.map((r) => ({ ...r, doc }));
+    for (const p of papers) {
+      const x = this.extracted(p.slug, true);
+      if (!x) continue;
+      const ms = p.ms ? this.extracted(p.ms.slug, true) : null;
+      const base = { paper: p, mcq: false, text: "", answerHeader: null, topics: [p.role], share: { [p.role]: 1 } };
+      if (p.role === "writing") {
+        if (!x.content?.length) continue;
+        out.push({ ...base, id: `${p.slug}#W`, kind: "writing", label: "Writing", marks: 30, lines: x.lines,
+          regions: on(p.slug, x.content), answer: ms ? on(p.ms.slug, ms.content || []) : [] });
+        continue;
+      }
+      const t = p.texts ? this.extracted(p.texts.slug, true) : null;
+      if (!t) continue;
+      const byKey = (list, k) => (list || []).find((s) => s.key === k);
+      const paired = (x.sections || []).filter((s) => byKey(t.sections, s.key) && !byKey(t.sections, s.key).removed);
+      if (paired.length) {
+        for (const s of paired) {
+          const a = byKey(ms?.sections, s.key);
+          out.push({ ...base, id: `${p.slug}#${s.key}`, kind: "reading", label: `Text ${s.key}`, marks: a?.total || s.count || 1, lined: true,
+            regions: [...on(p.texts.slug, byKey(t.sections, s.key).regions), ...on(p.slug, s.regions)], answer: a ? on(p.ms.slug, a.regions) : [] });
+        }
+      } else if (x.content?.length && t.content?.length) {
+        // no lettered sections: all the texts, then all the questions
+        const total = (ms?.sections || []).reduce((n, s) => n + (s.total || 0), 0);
+        out.push({ ...base, id: `${p.slug}#R`, kind: "reading", label: "Reading", marks: total || x.count || 1, lined: true,
+          regions: [...on(p.texts.slug, t.content), ...on(p.slug, x.content)], answer: ms ? on(p.ms.slug, ms.content || []) : [] });
+      }
+    }
+    return out;
+  }
+}
+
+/** Distinct question numbers ("12." / "12 " at a line start) in a block of text. */
+function questionCount(text) {
+  const nums = new Set();
+  for (const m of (text || "").matchAll(/^\s*(\d{1,2})\s*[.)]?(?=\s|$)/gm)) if (Number(m[1]) > 0 && Number(m[1]) <= 80) nums.add(m[1]);
+  return nums.size;
 }
 
 export { sessionKey };

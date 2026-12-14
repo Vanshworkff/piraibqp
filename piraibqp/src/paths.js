@@ -61,15 +61,26 @@ export function writeJSON(file, value) {
 const DEFAULT_SETTINGS = {
   outDir: path.join(os.homedir(), "Documents", "IB practice papers"),
   answerKey: "appended",
-  writingSpace: true, // boxed dotted lines after each written question, 2 per mark
-  // look for a newer GitHub release when piraibqp starts
-  cacheMB: 200,
+  writingSpace: true, // boxed dotted lines, 2 per mark
+  spacePer: "part", // "part": after each marked part, (a), (b)(i)...; "question": after the whole question
+  cacheLimitMB: 500, // downloaded PDFs kept for reuse (least recently used are removed first)
 };
+export const CACHE_LIMITS = [200, 500, 1000, 2000];
 
 export function settings() {
-  return { ...DEFAULT_SETTINGS, ...readJSON(sub("settings.json"), {}) };
+  const saved = readJSON(sub("settings.json"), {});
+  const s = { ...DEFAULT_SETTINGS, ...(saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {}) };
+  delete s.cacheMB; // 0.5 and older saved every default; the old 200 MB cap is replaced by cacheLimitMB
+  if (!CACHE_LIMITS.includes(s.cacheLimitMB)) s.cacheLimitMB = DEFAULT_SETTINGS.cacheLimitMB;
+  if (!["part", "question"].includes(s.spacePer)) s.spacePer = DEFAULT_SETTINGS.spacePer;
+  if (typeof s.outDir !== "string" || !s.outDir.trim()) s.outDir = DEFAULT_SETTINGS.outDir;
+  return s;
 }
 
+/** Only what was changed is saved, so new defaults reach people who never touched a setting. */
 export function saveSettings(patch) {
-  writeJSON(sub("settings.json"), { ...settings(), ...patch });
+  const saved = readJSON(sub("settings.json"), {});
+  const base = saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
+  delete base.cacheMB;
+  writeJSON(sub("settings.json"), { ...base, ...patch });
 }

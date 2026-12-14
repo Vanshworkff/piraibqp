@@ -9,8 +9,10 @@ import { build } from "./compose.js";
 import { findQuestions } from "./extract/paper.js";
 import { openPdf, Pages } from "./pdf.js";
 import { Library, sessionKey, sessionYear } from "./library.js";
-import { dataDir, PKG_DIR, readJSON, saveSettings, settings, sub, writeJSON } from "./paths.js";
-import { BASE, SiteError } from "./site.js";
+import { CACHE_LIMITS, dataDir, PKG_DIR, readJSON, saveSettings, settings, sub, writeJSON } from "./paths.js";
+import { BASE, FALLBACK, SiteError } from "./site.js";
+import { PaperQueue } from "./search.js";
+import { hasAnswerSpace, partsOf } from "./space.js";
 import { topicGroups } from "./topics.js";
 import { applyUpdate, canSelfUpdate, checkForUpdate, manualHint, snooze } from "./update.js";
 
@@ -97,11 +99,15 @@ const shuffle = (a) => {
   return a;
 };
 
-/** Pick questions up to a mark target, spreading over the chosen subtopics. */
-function pickByMarks(qs, target) {
+/**
+ * Pick questions up to a mark target, spreading over the chosen subtopics; within a subtopic the questions
+ * that are most about the chosen subtopics come first (fit: 0..1), the rest in random order.
+ */
+function pickByMarks(qs, target, laneOf = (q) => q.topics[0] || "?", fit = () => 1) {
   const byTopic = new Map();
-  for (const q of shuffle([...qs])) {
-    const k = q.topics[0] || "?";
+  const ranked = shuffle([...qs]).map((q) => [q, fit(q) >= 0.7 ? 0 : 1]).sort((a, b) => a[1] - b[1]).map(([q]) => q);
+  for (const q of ranked) {
+    const k = laneOf(q);
     if (!byTopic.has(k)) byTopic.set(k, []);
     byTopic.get(k).push(q);
   }
@@ -124,6 +130,20 @@ function pickByMarks(qs, target) {
   return out;
 }
 
+/**
+ * Like an exam: multiple choice is about 30% of the marks when there are written questions too (old papers have
+ * many one-mark questions, which would otherwise fill the paper).
+ */
+function pickMixed(qs, target, laneOf, fit) {
+  const marks = (l) => l.reduce((n, q) => n + (q.marks || 1), 0);
+  const mcq = qs.filter((q) => q.mcq);
+  const written = qs.filter((q) => !q.mcq);
+  if (!mcq.length || !written.length) return pickByMarks(qs, target, laneOf, fit);
+  const mcqTarget = Math.min(marks(mcq), Math.max(target - marks(written), Math.round(target * 0.3)));
+  const a = mcqTarget > 0 ? pickByMarks(mcq, mcqTarget, laneOf, fit) : [];
+  return [...a, ...pickByMarks(written, target - marks(a), laneOf, fit)];
+}
+
 function openFile(file) {
   // no shell involved: the path is passed as a single argument
   const cmd = process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer.exe" : "xdg-open";
@@ -136,8 +156,8 @@ const home = os.homedir();
 const tilde = (d) => (d.startsWith(home) ? `~${d.slice(home.length)}` : d);
 const untilde = (d) => path.resolve(d.trim().replace(/^~(?=$|[\\/])/, home));
 
-// ---------- questions used in the last 3 days are not picked again (while there are others)
-const RECENT_MS = 3 * 24 * 60 * 60 * 1000; // 3 days
+// ---------- questions used in the last 14 days are not picked again (unless there are not enough others)
+const RECENT_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
 const recentFile = () => sub("index", "recent.json");
 function recentIds() {
   const now = Date.now();
@@ -150,7 +170,7 @@ function rememberUsed(ids) {
   for (const id of ids) all[id] = now;
   writeJSON(recentFile(), all);
 }
-const qid = (q) => `${q.paper.slug}#${q.label}`;
+const qid = (q) => q.id || `${q.paper.slug}#${q.label}`;
 
 /** On every start: is there a newer release on GitHub? Offer to update. Returns true if the app should exit. */
 async function offerUpdate({ force = false } = {}) {
@@ -237,9 +257,10 @@ async function settingsMenu() {
       message: `Settings  ${ver()}`,
       options: [
         { value: "outDir", label: "Save papers to", hint: tilde(cfg.outDir) },
-        { value: "writingSpace", label: "Writing space", hint: cfg.writingSpace ? "on · 2 dotted lines per mark" : "off" },
+        { value: "writingSpace", label: "Writing space", hint: !cfg.writingSpace ? "off" : cfg.spacePer === "part" ? "after each part · 2 lines per mark" : "after each whole question · 2 lines per mark" },
         { value: "answerKey", label: "Answer key", hint: key[cfg.answerKey] },
         { value: "checkUpdates", label: "Check for updates", hint: "checks now · also checked every start" },
+        { value: "cacheLimit", label: "Keep downloaded papers", hint: `up to ${cfg.cacheLimitMB} MB · ${c.mb.toFixed(0)} MB used` },
         { value: "clear", label: "Clear cache", hint: `${c.files} PDFs, ${c.mb.toFixed(0)} MB, and saved topic lists` },
         { value: "uninstall", label: "Uninstall piraibqp", hint: "asks first; your papers are kept" },
         { value: "back", label: "Back" },
@@ -254,7 +275,26 @@ async function settingsMenu() {
     } else if (pick === "checkUpdates") {
       if (await offerUpdate({ force: true })) process.exit(0);
     } else if (pick === "writingSpace") {
-      saveSettings({ writingSpace: !cfg.writingSpace });
+      const v = await p.select({
+        message: "Writing space",
+        initialValue: !cfg.writingSpace ? "off" : cfg.spacePer,
+        options: [
+          { value: "part", label: "After each part", hint: "(a), (b)(i)... each get lines for their marks" },
+          { value: "question", label: "After the whole question", hint: "one box of lines at the end" },
+          { value: "off", label: "Off" },
+        ],
+      });
+      if (!p.isCancel(v)) saveSettings(v === "off" ? { writingSpace: false } : { writingSpace: true, spacePer: v });
+    } else if (pick === "cacheLimit") {
+      const v = await p.select({
+        message: "Keep downloaded papers up to",
+        initialValue: cfg.cacheLimitMB,
+        options: CACHE_LIMITS.map((mb) => ({ value: mb, label: mb >= 1000 ? `${mb / 1000} GB` : `${mb} MB`, hint: mb === 500 ? "default" : undefined })),
+      });
+      if (!p.isCancel(v)) {
+        saveSettings({ cacheLimitMB: v });
+        lib.trimCache(new Set());
+      }
     } else if (pick === "answerKey") {
       const v = await p.select({ message: "Answer key", initialValue: cfg.answerKey, options: Object.entries(key).map(([value, label]) => ({ value, label })) });
       if (!p.isCancel(v)) saveSettings({ answerKey: v });
@@ -262,7 +302,7 @@ async function settingsMenu() {
       const ok = await p.confirm({ message: "Delete cached PDFs, extracted questions and topic lists? They are downloaded again when needed.", initialValue: false });
       if (ok === true) {
         lib.clearCache();
-        for (const d of ["docs", "subjects", "syllabus", "guides"]) fs.rmSync(path.join(dataDir(), "index", d), { recursive: true, force: true });
+        for (const d of ["docs", "subjects", "syllabus", "guides", "tags"]) fs.rmSync(path.join(dataDir(), "index", d), { recursive: true, force: true });
         fs.rmSync(path.join(dataDir(), "index", "subjects.json"), { force: true });
         fs.rmSync(recentFile(), { force: true });
         p.log.success("Cache cleared.");
@@ -271,8 +311,23 @@ async function settingsMenu() {
   }
 }
 
-/** The question already has its own answer lines/boxes (as in recent IB papers): add none. */
-const hasAnswerSpace = (pages, regions) => regions.reduce((n, r) => n + pages.answerLines(r.page, r.y0, r.y1), 0) >= 4;
+const FURNITURE = /^\s*(Do not write solutions on this page\.?|Please do not write on this page\.?)\s*$/i;
+
+/** Writing space after each marked part: the question's regions cut at its parts, with the marks of each. */
+function withParts(item, pages, per) {
+  if (per !== "part" || item.mcq || item.lined || item.blank || item.noSpace || item.lines) return item;
+  const segs = partsOf(pages, item.regions);
+  if (segs.length < 2) return item;
+  const regions = [];
+  const breaks = new Map();
+  for (const sg of segs) {
+    regions.push(...sg.regions);
+    // a part that already has its own answer lines gets none
+    const own = sg.regions.reduce((n, r) => n + pages.answerLines(r.page, r.y0, r.y1), 0) >= 2;
+    breaks.set(regions.length - 1, own ? 0 : sg.marks || 1);
+  }
+  return { ...item, regions, breaks };
+}
 
 /** Paths typed or dragged into the terminal: quoted, backslash-escaped, several per line. */
 function parsePaths(input) {
@@ -327,10 +382,11 @@ async function spaceFlow() {
         continue;
       }
       // marks given: 2 dotted lines per mark; no marks: plain empty space; multiple choice / own lines: nothing
+      const per = settings().spacePer;
       const items = qs.map((q) => {
         const mcq = !q.marks && /(^|\n)\s*\(?[Aa][.)]?\s[\s\S]*\n\s*\(?[Bb][.)]?\s[\s\S]*\n\s*\(?[Cc][.)]?\s/.test(q.text);
         const lined = hasAnswerSpace(pages, q.regions);
-        return {
+        return withParts({
           label: "",
           marks: q.marks,
           mcq,
@@ -338,7 +394,7 @@ async function spaceFlow() {
           blank: !q.marks && !mcq && !lined ? 110 : 0,
           regions: q.regions.map((r) => ({ ...r, file })),
           answer: [],
-        };
+        }, pages, per);
       });
       if (qs.preface) items.unshift({ label: "", marks: null, noSpace: true, regions: qs.preface.map((r) => ({ ...r, file })), answer: [] });
       const name = path.basename(file).replace(/\.pdf$/i, "");
@@ -365,25 +421,15 @@ async function flow() {
       message: "Subject",
       placeholder: "start typing, e.g. bio",
       maxItems: 10,
-      options: subjects.map((s) => ({ value: s, label: s.name })),
+      options: subjects.map((s) => ({ value: s, label: s.name, hint: s.acq ? "language acquisition" : undefined })),
       initialValue: subjects.find((s) => s.slug === cfg.subject),
     }));
+    const acq = !!subject.acq;
 
-    // 2. level
-    const level = ask(await p.select({
-      message: "Level",
-      options: [
-        { value: ["HL"], label: "HL" },
-        { value: ["SL"], label: "SL" },
-        { value: ["HL", "SL"], label: "SL + HL" },
-      ],
-      initialValue: undefined,
-    }));
-    const hlOnlyOk = level.includes("HL");
-
-    // 3. topics / subtopics from the latest guide
+    // 2. the subject's papers and, for most subjects, its topics from the latest guide
     const [entries, syllabus] = await step(`Indexing ${subject.name}`, async (s) => {
       const e = await lib.listing(subject);
+      if (acq) return [e, null];
       s.message(`Reading the latest ${subject.name} guide`);
       let syl = null;
       try {
@@ -392,13 +438,110 @@ async function flow() {
         if (err instanceof SiteError) throw err;
       }
       return [e, syl];
-    }, ([e, syl]) => `${subject.name}: ${e.length} English documents${syl ? ` · syllabus from ${syl.guide.replace(/\.pdf$/i, "")}` : ""}`);
+    }, ([e, syl]) => `${subject.name}: ${e.length} ${acq ? "" : "English "}documents${syl ? ` · syllabus from ${syl.guide.replace(/\.pdf$/i, "")}` : ""}`);
+    lib.useTags(subject, syllabus);
 
-    // topics first (a short list); subtopics only if the user wants to narrow down
+    // 3. level (asked only when the subject has both)
+    const levels = ["HL", "SL"].filter((l) => entries.some((e) => e.meta.level === l));
+    let level;
+    if (levels.length < 2) {
+      level = levels.length ? levels : ["HL", "SL"];
+      if (levels.length) p.log.info(`Level: ${levels[0]} ${dim(`(${subject.name} has only ${levels[0]} papers)`)}`);
+    } else
+      level = ask(await p.select({
+        message: "Level",
+        options: [
+          { value: ["HL"], label: "HL" },
+          { value: ["SL"], label: "SL" },
+          { value: ["HL", "SL"], label: "SL + HL" },
+        ],
+        initialValue: undefined,
+      }));
+    const hlOnlyOk = level.includes("HL");
+
+    // 4. papers of every year the site has; the search reads only as many as it needs (see search.js)
+    // (before the current syllabus, paper 3 was the options paper: topics that are no longer taught)
+    const papers = lib.papers(entries, level, { acq }).filter((e) => acq || !syllabus?.year || e.meta.paper !== "3" || sessionYear(e.session) >= syllabus.year);
+    if (!papers.length) throw new Error(`No ${acq ? "" : "English "}${level.join("/")} papers are listed for ${subject.name}.`);
+    const queue = new PaperQueue(papers, sessionKey);
+
+    // questions are looked for in the background from here on (the newest session first), while the
+    // remaining choices are made; matching is redone when the topics are known
     let chosen = null;
-    const groups = topicGroups(subject.name, syllabus, hlOnlyOk);
+    const shareOf = (q) => (chosen ? q.topics.reduce((n, c) => n + (chosen.has(c) ? q.share?.[c] || 0 : 0), 0) : 1);
+    const match = (list) => {
+      if (acq) return lib.languageItems(list).filter((q) => !chosen || chosen.has(q.kind));
+      let qs = lib.questions(list, syllabus);
+      // a question belongs to the chosen subtopics if its main subtopic is one, or 30% of its marks are
+      if (chosen) qs = qs.filter((q) => chosen.has(q.topics[0]) || shareOf(q) >= 0.3);
+      if (level.length > 1) {
+        const seen = new Set();
+        qs = qs.filter((q) => {
+          const k = q.text.replace(/\s+/g, " ").slice(0, 400);
+          if (seen.has(k)) return false;
+          seen.add(k);
+          return true;
+        });
+      }
+      return qs;
+    };
+    const marksOf = (qs) => qs.reduce((n, q) => n + (q.marks || 1), 0);
+    // questions from the last 14 days do not count towards "enough": older sessions are searched first
+    const recent = recentIds();
+    // and multiple choice counts for at most 30% of the target (a paper needs written questions too)
+    const freshMarks = (qs) => {
+      const f = qs.filter((q) => !recent.has(qid(q)));
+      return Math.min(marksOf(f.filter((q) => q.mcq)), 0.3 * finder.want) + marksOf(f.filter((q) => !q.mcq));
+    };
+    // papers already read on this computer (any year) cost nothing: they are always searched
+    const ready = (e) => !!lib.extracted(e.slug, acq) && (!e.texts || !!lib.extracted(e.texts.slug, acq));
+    const finder = { used: queue.take(ready), qs: [], failed: [], fetched: 0, want: 1, chain: Promise.resolve(), error: null, onProgress: null };
+    const MAX_FETCH = 60; // new papers per build at most: about a minute of downloads
+    // a paper should mix years: keep reading until the matching questions come from at least 5 different years
+    const wantYears = Math.min(5, new Set(papers.map((e) => sessionYear(e.session))).size);
+    const yearsOf = (qs) => new Set(qs.filter((q) => !recent.has(qid(q))).map((q) => sessionYear(q.paper.session))).size;
+    const findUntil = (want) => {
+      finder.want = want;
+      finder.chain = finder.chain.catch(() => {}).then(async () => {
+        finder.qs = match(finder.used);
+        while (queue.size && finder.fetched < MAX_FETCH && (freshMarks(finder.qs) < finder.want || (chosen && yearsOf(finder.qs) < wantYears))) {
+          const batch = queue.next(4);
+          finder.fetched += batch.length;
+          finder.used.push(...batch);
+          const res = await lib.prepare(batch.flatMap((e) => [e, e.texts]), () => finder.onProgress?.());
+          finder.failed.push(...res.failed);
+          finder.qs = match(finder.used);
+          if (chosen) {
+            const got = new Map();
+            for (const q of finder.qs) if (!recent.has(qid(q))) got.set(q.paper.slug, (got.get(q.paper.slug) || 0) + (q.marks || 1));
+            for (const e of batch) queue.record(e, got.get(e.slug) || 0);
+          }
+          finder.onProgress?.();
+        }
+      });
+      return finder.chain;
+    };
+    const wantFor = (m) => Math.max(m * 2, m + 20); // enough to choose from and spread over topics
+    findUntil(wantFor(cfg.marks || 40)).catch((e) => (finder.error = e)); // with no topics yet: a first few papers
+
+    // 5. topics first (a short list); subtopics only if the user wants to narrow down.
+    // Language acquisition: by skill (texts are not tagged by theme)
+    const groups = acq ? [] : topicGroups(subject.name, syllabus, hlOnlyOk);
     let picks = []; // [{group, subs: [chosen subs]}] for the title and file name
-    if (groups.length) {
+    let skills = [];
+    if (acq) {
+      skills = ask(await p.multiselect({
+        message: `Practise  ${dim("(space to select, enter to confirm)")}`,
+        options: [
+          { value: "reading", label: "Reading", hint: "a text from the text booklet with its questions; answer on the paper" },
+          { value: "writing", label: "Writing", hint: "a writing paper: choose one task, with lined space" },
+        ],
+        initialValues: ["reading"],
+        required: true,
+      }));
+      chosen = new Set(skills);
+      p.log.message(dim("Listening papers are left out: the site has no audio for them."));
+    } else if (groups.length) {
       const sel = ask(await p.multiselect({
         message: `Topics  ${dim("(space to select, enter to confirm)")}`,
         options: groups.map((g, i) => ({ value: i, label: `${g.name}  ${dim(`· ${g.subs.length} subtopics`)}` })),
@@ -429,53 +572,9 @@ async function flow() {
     } else {
       p.log.warn(`No topic list could be read from the ${subject.name} guide, so questions are not filtered by topic.`);
     }
+    findUntil(wantFor(cfg.marks || 40)).catch((e) => (finder.error = e)); // now with the topics
 
-    // 4. start looking for questions in the background while the remaining questions are answered
-    let papers = lib.papers(entries, level);
-    if (!papers.length) throw new Error(`No English ${level.join("/")} papers are listed for ${subject.name}.`);
-    const firstYear = syllabus?.year || 0;
-    const thisSyllabus = papers.filter((e) => sessionYear(e.session) >= firstYear);
-    if (thisSyllabus.length) papers = thisSyllabus;
-    const sessions = [...new Set(papers.map((e) => e.session))].sort((a, b) => sessionKey(b) - sessionKey(a));
-    const topicsOf = new Map(); // question id -> subtopics (classifying is the slow part of matching)
-    const match = (list) => {
-      let qs = lib.questions(list, syllabus, topicsOf);
-      if (chosen) qs = qs.filter((q) => q.topics.some((t) => chosen.has(t)));
-      if (level.length > 1) {
-        const seen = new Set();
-        qs = qs.filter((q) => {
-          const k = q.text.replace(/\s+/g, " ").slice(0, 400);
-          if (seen.has(k)) return false;
-          seen.add(k);
-          return true;
-        });
-      }
-      return qs;
-    };
-    const marksOf = (qs) => qs.reduce((n, q) => n + (q.marks || 1), 0);
-    const finder = { used: [], qs: [], failed: [], next: 0, want: 1, chain: Promise.resolve(), error: null, onProgress: null };
-    const findUntil = (want) => {
-      finder.want = want;
-      finder.chain = finder.chain.catch(() => {}).then(async () => {
-        while (finder.next < sessions.length && marksOf(finder.qs) < finder.want) {
-          const batch = papers.filter((e) => e.session === sessions[finder.next]);
-          finder.next++;
-          finder.used.push(...batch);
-          const res = await lib.prepare(batch, () => {
-            finder.qs = match(finder.used);
-            finder.onProgress?.();
-          });
-          finder.failed.push(...res.failed);
-          finder.qs = match(finder.used);
-          finder.onProgress?.();
-        }
-      });
-      return finder.chain;
-    };
-    const wantFor = (m) => Math.max(m * 2, m + 20); // enough to choose from and spread over topics
-    findUntil(wantFor(cfg.marks || 40)).catch((e) => (finder.error = e));
-
-    // 5. how many marks, how long
+    // 6. how many marks, how long
     const marks = Number(ask(await p.text({
       message: "How many marks?",
       placeholder: "e.g. 40",
@@ -493,33 +592,39 @@ async function flow() {
       validate: (v) => (v?.trim() ? undefined : "Where should the PDF go?"),
     })));
 
-    // 6. finish finding questions (newest sessions of the current syllabus first)
+    // 7. finish finding questions (all years, spread out; only as many papers as needed)
     const want = wantFor(marks);
     const bar = p.spinner();
     current = bar;
     bar.start(progressLine("Finding questions", 0));
-    finder.onProgress = () => bar.message(progressLine("Finding questions", marksOf(finder.qs) / want));
+    finder.onProgress = () => bar.message(progressLine("Finding questions", freshMarks(finder.qs) / want));
     finder.onProgress();
     if (finder.error) throw finder.error;
     await findUntil(want);
     finder.onProgress = null;
+    lib.saveTags();
     const qs = finder.qs;
     const found = marksOf(qs);
-    bar.stop(`Found ${qs.length} matching questions (${found} marks)`);
+    const years = new Set(qs.map((q) => sessionYear(q.paper.session)));
+    bar.stop(`Found ${qs.length} matching ${acq ? "items" : "questions"} (${found} marks) in ${finder.used.length} papers from ${years.size} year${years.size === 1 ? "" : "s"}`);
     if (finder.failed.length) p.log.warn(`${finder.failed.length} PDF${finder.failed.length > 1 ? "s" : ""} could not be read and were skipped (${finder.failed[0].title}: ${finder.failed[0].error})`);
     if (!qs.length) {
-      outro("No questions matched. Try more topics or both levels.");
+      outro(acq ? "Nothing matched. Try both skills or both levels." : "No questions matched. Try more topics or both levels.");
       return;
     }
-    if (found < marks) p.log.warn(`Only ${found} marks of questions match these topics, so the paper is shorter than ${marks}.`);
-    // questions used in the last 3 days only if there are not enough others
-    const recent = recentIds();
+    if (found < marks) p.log.warn(`Only ${found} marks of ${acq ? "items" : "questions"} match, so the paper is shorter than ${marks}.`);
+    // questions used in the last 14 days only if there are not enough others
     const unused = qs.filter((q) => !recent.has(qid(q)));
     const unusedMarks = marksOf(unused);
-    const picked = unusedMarks >= marks ? pickByMarks(unused, marks) : [...unused, ...pickByMarks(qs.filter((q) => recent.has(qid(q))), marks - unusedMarks)];
+    const laneOf = acq ? (q) => q.kind : (q) => q.topics.find((c) => !chosen || chosen.has(c)) || q.topics[0] || "?";
+    const picked = unusedMarks >= marks
+      ? pickMixed(unused, marks, laneOf, shareOf)
+      : [...unused, ...pickMixed(qs.filter((q) => recent.has(qid(q))), marks - unusedMarks, laneOf, shareOf)];
+    const repeats = picked.filter((q) => recent.has(qid(q))).length;
+    if (repeats) p.log.info(`${repeats} ${repeats > 1 ? "questions were" : "question was"} also in a paper from the last 14 days: there were not enough new ones.`);
     const order = new Map((syllabus?.themes || []).flatMap((t) => t.subs).map((s, i) => [s.code, i]));
     // multiple choice first (like Paper 1A), then written questions; each in syllabus order
-    picked.sort((a, b) => b.mcq - a.mcq || (order.get(a.topics[0]) ?? 999) - (order.get(b.topics[0]) ?? 999) || sessionKey(b.paper.session) - sessionKey(a.paper.session));
+    picked.sort((a, b) => b.mcq - a.mcq || (order.get(laneOf(a)) ?? 999) - (order.get(laneOf(b)) ?? 999) || sessionKey(b.paper.session) - sessionKey(a.paper.session) || String(a.label).localeCompare(String(b.label), "en", { numeric: true }));
 
     // whole topics read better than long lists: "Number & Algebra, Vectors" / file "Algebra Vectors"
     const topicParts = [];
@@ -535,61 +640,81 @@ async function flow() {
         if (plain.length) fileParts.push(...codeRuns(group.subs.filter((s) => !s.curated).flatMap((s) => s.codes), plain.flatMap((s) => s.codes)));
       }
     }
+    if (acq) for (const k of skills) topicParts.push(k === "reading" ? "Reading" : "Writing"), fileParts.push(k === "reading" ? "Reading" : "Writing");
     const topicNote = topicParts.length > 6 ? `${topicParts.slice(0, 5).join(", ")} +${topicParts.length - 5}` : topicParts.join(", ");
     const levelName = level.length > 1 ? "SL+HL" : level[0];
     const title = `${subject.name} ${levelName}${topicNote ? ` · ${topicNote}` : ""}`;
     const answerKey = cfg.answerKey;
     const space = cfg.writingSpace ? "lines" : "none";
 
-    // 7. build: markschemes are fetched now, only for the papers the picked questions come from
+    // 8. build: markschemes are fetched now, only for the papers the picked questions come from
     const total = picked.reduce((n, q) => n + (q.marks || 0), 0);
     const items = await step(progressLine("Building the paper", 0), async (s) => {
       const used = [...new Map(picked.map((q) => [q.paper.slug, q.paper])).values()];
-      const steps = (answerKey === "none" ? 0 : used.length) + picked.length + 1;
+      const docs = [...new Set(picked.flatMap((q) => q.regions.map((r) => r.doc || q.paper.slug)))];
+      const steps = (answerKey === "none" ? 0 : used.length) + docs.length + 1;
       let done = 0;
       const tick = () => s.message(progressLine("Building the paper", ++done / steps));
       if (answerKey !== "none") {
         await lib.prepare(used.map((pp) => pp.ms), tick);
         done = used.length; // cached markschemes did not tick
-        const withAnswers = new Map(lib.questions(used, syllabus, topicsOf).map((q) => [q.id, q]));
-        for (const q of picked) Object.assign(q, { answer: withAnswers.get(q.id)?.answer || [], answerHeader: withAnswers.get(q.id)?.answerHeader || null });
+        const fresh = new Map((acq ? lib.languageItems(used) : lib.questions(used, syllabus)).map((q) => [q.id, q]));
+        for (const q of picked) Object.assign(q, { answer: fresh.get(q.id)?.answer || [], answerHeader: fresh.get(q.id)?.answerHeader || null });
       }
-      const list = [];
+      // every PDF the paper is cut from, fetched once (two at a time); opened once for the layout checks
+      const files = new Map();
+      await Promise.all([0, 1].map(async () => {
+        for (let d; (d = docs.find((x) => !files.has(x))); ) {
+          files.set(d, null);
+          files.set(d, await lib.pdf(d));
+          tick();
+        }
+      }));
       const opened = new Map();
+      const pagesOf = (file) => opened.get(file) || opened.set(file, new Pages(openPdf(fs.readFileSync(file)))).get(file);
+      const list = [];
       for (const q of picked) {
-        const file = await lib.pdf(q.paper.slug);
-        if (space !== "none" && !opened.has(file)) opened.set(file, new Pages(openPdf(fs.readFileSync(file))));
-        const msFile = q.answer.length ? await lib.pdf(q.paper.ms.slug) : null;
-        list.push({
-          label: `${shortRef(q.paper, level.length > 1)} Q${q.label}${q.topics[0] ? ` · ${q.topics[0]}` : ""}`,
+        const msFile = q.answer.length ? await lib.pdf(q.answer[0].doc || q.paper.ms.slug) : null;
+        const file = files.get(q.paper.slug) || (await lib.pdf(q.paper.slug));
+        // page furniture some papers print inside a question's area ("Do not write solutions on this page.")
+        const regions = q.regions
+          .filter((r) => acq || !FURNITURE.test(pagesOf(file).textIn(r.page, r.y0, r.y1)))
+          .map((r) => ({ ...r, file: files.get(r.doc || q.paper.slug) }));
+        const lined = q.lined || (space !== "none" && !acq && hasAnswerSpace(pagesOf(file), q.regions));
+        const label = acq ? `${shortRef(q.paper, level.length > 1)} · ${q.label}` : `${shortRef(q.paper, level.length > 1)} Q${q.label}${laneOf(q) !== "?" ? ` · ${laneOf(q)}` : ""}`;
+        const item = {
+          label,
           marks: q.marks,
           mcq: q.mcq,
-          lined: space !== "none" && hasAnswerSpace(opened.get(file), q.regions),
-          regions: q.regions.map((r) => ({ ...r, file })),
+          lined,
+          lines: q.lines || 0,
+          regions,
           answer: q.answer.map((r) => ({ ...r, file: msFile })),
           answerHeader: q.answerHeader ? { ...q.answerHeader, file: msFile } : null,
           source: q.paper,
-        });
-        tick();
+        };
+        list.push(space !== "none" && !acq ? withParts(item, pagesOf(file), cfg.spacePer) : item);
       }
-      const sources = [...new Map(picked.map((q) => [q.paper.slug, q.paper])).values()].map((pp) => ({
+      tick();
+      const sources = used.map((pp) => ({
         title: pp.title,
         session: pp.session,
         paperUrl: `${BASE}/documents/${pp.slug}`,
         msUrl: pp.ms ? `${BASE}/documents/${pp.ms.slug}` : null,
+        textsUrl: pp.texts ? `${BASE}/documents/${pp.texts.slug}` : null,
         questions: list.map((it, i) => (it.source === pp ? i + 1 : 0)).filter(Boolean),
       }));
       const outs = await build(list, {
         title,
         file: paperFileName(subject.name, levelName, fileParts, total),
-        header: [`${total} marks · ${minutes} min · ${list.length} questions · ${new Date().toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}`, chosen ? `Topics: ${topicParts.join(", ")}` : ""],
+        header: [`${total} marks · ${minutes} min · ${list.length} ${acq ? "items" : "questions"} · ${new Date().toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}`, chosen && !acq ? `Topics: ${topicParts.join(", ")}` : ""],
         outDir,
         answerKey,
         space,
         sources,
       });
       return { list, outs };
-    }, ({ list }) => `Built ${list.length} questions · ${list.reduce((n, i) => n + (i.marks || 0), 0)} marks`);
+    }, ({ list }) => `Built ${list.length} ${acq ? "items" : "questions"} · ${list.reduce((n, i) => n + (i.marks || 0), 0)} marks`);
     lib.trimCache();
     rememberUsed(picked.map(qid));
     saveSettings({ subject: subject.slug, marks, outDir });
@@ -630,7 +755,8 @@ function help() {
   piraibqp uninstall    remove piraibqp and its saved data (your practice papers are kept)
   piraibqp --version
 
-Site: ${BASE}   (set PIRAIBQP_SITE to change)    Data: PIRAIBQP_HOME or the package's data folder`);
+Site: ${BASE}, mirror ${FALLBACK || "none"}   (PIRAIBQP_SITE / PIRAIBQP_FALLBACK to change)
+Data: PIRAIBQP_HOME or the package's data folder`);
 }
 
 export async function main(argv) {
@@ -648,7 +774,7 @@ export async function main(argv) {
     const lib = new Library();
     if (arg === "clear") lib.clearCache();
     const c = lib.cacheInfo();
-    return console.log(`${c.files} cached PDFs, ${c.mb.toFixed(1)} MB (cap ${settings().cacheMB} MB) in ${dataDir()}`);
+    return console.log(`${c.files} cached PDFs, ${c.mb.toFixed(1)} MB (cap ${settings().cacheLimitMB} MB) in ${dataDir()}`);
   }
   if (cmd === "refresh") {
     fs.rmSync(path.join(dataDir(), "index", "subjects.json"), { force: true });

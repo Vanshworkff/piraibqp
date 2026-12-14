@@ -72,8 +72,10 @@ Type to filter, `↑↓` to move, `space` to select, `enter` to confirm, `?` (on
 - **Settings**
 
 ### Build a practice paper
-1. **Subject**: start typing. English-language subjects only.
-2. **Level**: HL, SL or SL + HL (HL-only subtopics are hidden for SL; duplicate SL/HL questions are dropped).
+1. **Subject**: start typing. English-language subjects, plus the language acquisition courses (Language B and
+   ab initio, see below).
+2. **Level**: HL, SL or SL + HL (HL-only subtopics are hidden for SL; duplicate SL/HL questions are dropped). Asked
+   only when the subject has both levels.
 3. **Topics**, then **Subtopics** (all of them, or choose). Maths has short, revision-style names written for
    piraibqp: *Number & Algebra → Sequences & Series, Exponents & Logs, Complex Numbers…*. The sciences use their
    guide's names (*A · Unity and diversity → A1.1 Water…*). HL-only subtopics are hidden for SL.
@@ -81,7 +83,8 @@ Type to filter, `↑↓` to move, `space` to select, `enter` to confirm, `?` (on
 5. **Duration**: 2 minutes per mark is filled in; type another number to change it.
 6. **Folder**: where the PDF goes.
 
-piraibqp starts finding questions while you answer steps 4–6, and shows a green progress bar while it works.
+piraibqp starts downloading the newest papers while you pick topics, and finding questions while you answer
+steps 4–6, with a green progress bar while it works.
 
 **The paper**: page 1 starts with a short header (title; marks · minutes · questions · date; topics; a Name line),
 then the questions, each with a small caption like `N25 P1B TZ1 Q1 · A1.2 · [8 marks]` (session, paper, time zone,
@@ -90,26 +93,45 @@ which questions came from it, and links to the paper and its markscheme on the s
 File names are short: `BIO HL A 30m 12-12.pdf`, `MAA SL 1.2-1.7 40m 12-12.pdf` (subject, level, topics, marks,
 day-month; a number is added if the name is taken).
 
-Questions put in a paper during the last 3 days are not picked again while there are others, so building twice in a
-row gives a different paper.
+Questions put in a paper during the last 14 days are not picked again, so building twice in a row gives a different
+paper. Only when there are not enough new ones are some of them used again, and piraibqp says how many.
 
 ### Settings (`?`)
 - **Save papers to**: the default folder.
-- **Writing space**: on (default) or off. On adds a box of dotted lines after each written question, 2 lines per
-  mark, unless the question already has its own answer lines.
+- **Writing space**: **after each part** (default), **after the whole question**, or off. After each part puts a
+  box of dotted lines after (a), (b)(i), (b)(ii)... sized for that part's marks (2 lines per mark); after the whole
+  question puts one box at the end. No lines are added where the paper already has its own answer lines, and a
+  question is never cut through a diagram or table (that part's lines move down to the next part).
+- **Keep downloaded papers**: how much space downloaded PDFs may use (200 MB, 500 MB (default), 1 GB or 2 GB).
+  The least recently used are removed first; they are downloaded again if needed.
 - **Answer key**: after the questions, a separate PDF, or off. Markschemes are downloaded only for the papers the
   chosen questions come from, and not at all when the key is off.
 - **Check for updates**: checks GitHub now (it is also checked every time piraibqp starts).
-- **Clear cache**: deletes downloaded PDFs, extracted questions, topic lists and the 3-day question history.
+- **Clear cache**: deletes downloaded PDFs, extracted questions, topic lists and the 14-day question history.
 
-You don't pick years or papers: piraibqp uses the current syllabus's papers, newest session first, and downloads
-only as many as it needs to find enough matching questions (two at a time). The first build of a subject takes a
-minute or two; later ones reuse what was downloaded.
+You don't pick years or papers: piraibqp searches **every year the site has** (often 2010 to now), but downloads only
+as many papers as it needs (two at a time, at most 60 per build). Papers already on your computer are searched
+first; new ones are taken spread over the years (newest, oldest, middle, ...) and mixing paper 1, 2 and 3, and it
+keeps going until there are enough matching questions from at least 5 different years. Kinds of paper that hold
+nothing on your topics are skipped, and multiple choice is kept to about 30% of the marks. Paper 3 from before the
+current syllabus (the old options papers) is left out. The first build of a subject takes a minute or so; later ones
+reuse what was downloaded, and every build adds a few more years to what is on your computer.
 
 ### Subjects
 Topic lists are read from each subject's guide. They work for the current **Biology, Chemistry, Physics and
 Mathematics: analysis and approaches** guides; for other subjects the topic step is skipped and questions come from all
 topics. Scanned papers without a text layer cannot be cut into questions and are left out.
+
+Each question is matched to subtopics part by part, weighted by marks: a question counts for your topics when its
+main subtopic is one of them, or at least 30% of its marks are; questions mostly about your topics are picked first.
+
+**Language acquisition** (French B, Spanish ab initio, Mandarin B, ...): instead of topics you choose what to practise:
+- **Reading**: one text from the text booklet, followed by its questions from the question booklet (answer on the
+  paper; the key is that text's markscheme table).
+- **Writing**: a whole writing paper (choose one task), with lined space sized from its word limit; the key is the
+  marking criteria.
+
+Listening papers are left out, because the site has no audio for them.
 
 Other commands: `piraibqp refresh` (re-read the site's subject list and guides), `piraibqp cache [clear]`, `piraibqp where`, `piraibqp update`, `piraibqp uninstall`.
 
@@ -124,21 +146,27 @@ papers are never deleted.
   piraibqp paces its requests and retries each one three times.
 - **"is showing a verification page"**: the site is behind a bot check, which piraibqp does not get past. Use the
   default site or another one with `PIRAIBQP_SITE`.
+- If **dl.ibdocs.re** does not answer, piraibqp switches to the mirror **repo.ibdocs.re** for the rest of the run
+  (`PIRAIBQP_FALLBACK` to change, or set it empty to turn this off).
 - **Stale or odd results**: `piraibqp refresh` re-reads the site; `piraibqp cache clear` empties the PDF cache.
 - **Anything else**: run with `DEBUG=1 piraibqp` and open an issue with the output.
 
 ## How it works
-- **Site** (`src/site.js`): `https://dl.ibdocs.re` by default (`PIRAIBQP_SITE` to change), read over plain HTTPS
+- **Site** (`src/site.js`): `https://dl.ibdocs.re` by default (`PIRAIBQP_SITE` to change), with
+  `https://repo.ibdocs.re` as the mirror when it cannot be reached, read over plain HTTPS
   as `piraibqp/<version> (personal study tool)`, at most two downloads at a time with a pause between requests. It does not solve
   verification/CAPTCHA pages; if a site shows one, piraibqp stops and says so.
-- **Index**: subject lists, document listings and the parsed syllabus are cached as JSON (subjects 14 days; a subject's topics and paper list 30 days).
-  English documents only (German/Spanish/... versions are skipped).
+- **Index**: subject lists, document listings and the parsed syllabus are cached as JSON (subjects and a subject's
+  paper list 14 days; its topics 30 days). Each question's subtopics are saved too, and worked out again only when
+  the guide or the matching method changes. English documents only (German/Spanish/... versions are skipped),
+  except for language acquisition subjects, whose papers are in the language itself.
 - **PDFs** are downloaded only when needed, the first time. Extracted questions are kept (small JSON);
-  the PDFs themselves are a cache capped at 200 MB and are fetched again when a build needs a trimmed one.
+  the PDFs themselves are a cache capped at 500 MB (Settings) and are fetched again when a build needs a trimmed one.
 - **Extraction** (`src/extract/`): MuPDF text geometry. Questions start at `N.` in the left margin; headers, footers,
   "Turn over", continuation notes and blank pages are trimmed. Marks come from `[n]` / `[Maximum marks: n]`.
 - **Topics** (`src/syllabus.js`, `src/classify.js`): subtopic headings and their guide text are read from the guide PDF;
-  each question is tagged with the subtopic whose guide wording it matches best (TF-IDF, deterministic, no AI).
+  each part of a question is matched to the subtopic whose guide wording (words and two-word phrases) it matches
+  best, and the question as a whole counts as much as its parts (TF-IDF, deterministic, no AI).
   Works for the current Biology, Chemistry, Physics and Maths guides; for guides it cannot read, the topic step is skipped.
 - **Composer** (`src/compose.js`): pdf-lib places the crops on A4 with captions, optional writing space, then the key and
   the sources page (with link annotations).

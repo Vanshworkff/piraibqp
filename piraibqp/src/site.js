@@ -1,12 +1,15 @@
 // Reads the document site with plain HTTPS requests that identify themselves as piraibqp.
 // Listing pages are read once and cached; a PDF is fetched only when a build needs it. Requests are
 // paced (at most two at a time, a pause between starts). No stealth and no challenge solving: a
-// verification page stops the run.
+// verification page stops the run. If the main site cannot be reached, the mirror (same pages, same
+// document ids) is used for the rest of the run.
 import fs from "node:fs";
 import path from "node:path";
 import { PKG_DIR } from "./paths.js";
 
-export const BASE = (process.env.PIRAIBQP_SITE || "https://dl.ibdocs.re").replace(/\/$/, "");
+const clean = (u) => u.replace(/\/+$/, "");
+export const BASE = clean(process.env.PIRAIBQP_SITE || "https://dl.ibdocs.re");
+export const FALLBACK = clean(process.env.PIRAIBQP_FALLBACK ?? "https://repo.ibdocs.re");
 const VERSION = JSON.parse(fs.readFileSync(path.join(PKG_DIR, "package.json"), "utf8")).version;
 const UA = `piraibqp/${VERSION} (personal study tool)`;
 const PACE_MS = 700; // at least this long between the starts of two requests
@@ -15,6 +18,8 @@ const MAX_BYTES = 60 * 1024 * 1024; // no single page or PDF is bigger than this
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export class SiteError extends Error {}
+
+const SITE_URL = /^(https:\/\/[A-Za-z0-9.-]+|http:\/\/(localhost|127\.0\.0\.1)(:\d{2,5})?)$/;
 
 const ROW = /<a class="file-row" href="([^"]+)">([\s\S]*?)<\/a>/g;
 const unescape = (s) =>
@@ -44,12 +49,15 @@ export function sessionOf(raw) {
 }
 
 export class Site {
+  // only a bare https origin (a local http one for testing) is used as a site: no paths, no credentials
+  #bases = [BASE, FALLBACK].filter((b, i, a) => b && SITE_URL.test(b) && a.indexOf(b) === i);
   #active = 0;
   #queue = [];
   #nextStart = 0;
 
-  async open() {
-    return this;
+  /** The site in use now (the mirror after the main site failed). */
+  get base() {
+    return this.#bases[0];
   }
 
   async close() {}
@@ -67,37 +75,53 @@ export class Site {
     };
   }
 
-  /** GET one URL on the site: bytes. Up to three tries; a verification page stops everything. */
+  /**
+   * GET one URL: bytes. Up to three tries per site; when the main site cannot be reached (network error,
+   * timeout, 5xx) the mirror takes over for the rest of the run. A verification page stops everything.
+   */
   async get(urlPath, { pdf = false } = {}) {
+    if (!this.#bases.length) throw new SiteError(`PIRAIBQP_SITE must be a plain https address like https://dl.ibdocs.re (got ${BASE}).`);
+    if (!urlPath.startsWith("/") || urlPath.startsWith("//")) throw new SiteError(`Unexpected path: ${urlPath}`);
     let last;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const release = await this.#slot();
-      try {
-        const r = await fetch(BASE + urlPath, {
-          headers: { "User-Agent": UA, Accept: pdf ? "application/pdf" : "text/html" },
-          redirect: "follow",
-          signal: AbortSignal.timeout(90000),
-        });
-        if (!r.url.startsWith(`${BASE}/`)) throw new SiteError(`${BASE} sent piraibqp to another site (${new URL(r.url).host}); stopping.`);
-        if ((r.status === 403 || r.status === 503) && /just a moment|challenge|captcha/i.test(await r.clone().text().catch(() => "")))
-          throw new SiteError(`${BASE} is showing a verification page; piraibqp does not solve those. Try again later.`);
-        if (r.status === 404) throw new SiteError(`Not found on the site: ${urlPath}`);
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        if (Number(r.headers.get("content-length") || 0) > MAX_BYTES) throw new Error("response too large");
-        const body = Buffer.from(await r.arrayBuffer());
-        if (body.length > MAX_BYTES) throw new Error("response too large");
-        if (!pdf && /<title>\s*Just a moment/i.test(body.subarray(0, 4000).toString()))
-          throw new SiteError(`${BASE} is showing a verification page; piraibqp does not solve those. Try again later.`);
-        return body;
-      } catch (e) {
-        if (e instanceof SiteError) throw e;
-        last = e;
-      } finally {
-        release();
+    for (;;) {
+      const base = this.#bases[0];
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const release = await this.#slot();
+        try {
+          return await this.#fetch(base, urlPath, pdf);
+        } catch (e) {
+          if (e instanceof SiteError) throw e;
+          last = e;
+        } finally {
+          release();
+        }
+        if (this.#bases.length > 1 && this.#bases[0] === base) break; // the mirror is tried at once
+        await sleep(1500 * (attempt + 1));
       }
-      await sleep(1500 * (attempt + 1));
+      if (this.#bases.length > 1 && this.#bases[0] === base) {
+        this.#bases.shift(); // the main site is down: the mirror for the rest of this run
+        continue;
+      }
+      break;
     }
-    throw new Error(`Could not load ${urlPath.length > 60 ? `${urlPath.slice(0, 60)}...` : urlPath} from ${BASE} after 3 tries (${String(last?.cause?.code || last?.message || last).split("\n")[0]}). Check your connection.`);
+    throw new Error(`Could not load ${urlPath.length > 60 ? `${urlPath.slice(0, 60)}...` : urlPath} from ${this.#bases[0]} after 3 tries (${String(last?.cause?.code || last?.message || last).split("\n")[0]}). Check your connection.`);
+  }
+
+  async #fetch(base, urlPath, pdf) {
+    const r = await fetch(base + urlPath, {
+      headers: { "User-Agent": UA, Accept: pdf ? "application/pdf" : "text/html" },
+      redirect: "follow",
+      signal: AbortSignal.timeout(90000),
+    });
+    if (!r.url.startsWith(`${base}/`)) throw new SiteError(`${base} sent piraibqp to another site (${new URL(r.url).host}); stopping.`);
+    const challenge = () => new SiteError(`${base} is showing a verification page; piraibqp does not solve those. Try again later.`);
+    if ((r.status === 403 || r.status === 503) && /just a moment|challenge|captcha/i.test(await r.clone().text().catch(() => ""))) throw challenge();
+    if (r.status === 404) throw new SiteError(`Not found on the site: ${urlPath}`);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    if (Number(r.headers.get("content-length") || 0) > MAX_BYTES) throw new Error("response too large");
+    const body = await readCapped(r);
+    if (!pdf && /<title>\s*Just a moment/i.test(body.subarray(0, 4000).toString())) throw challenge();
+    return body;
   }
 
   async html(urlPath) {
@@ -158,6 +182,18 @@ export class Site {
     if (body.subarray(0, 4).toString() !== "%PDF") throw new Error(`${slug}: the file is not a PDF`);
     return body;
   }
+}
+
+/** The body, stopping as soon as it passes MAX_BYTES (a missing or wrong content-length cannot fill memory). */
+async function readCapped(r) {
+  const chunks = [];
+  let n = 0;
+  for await (const c of r.body) {
+    n += c.length;
+    if (n > MAX_BYTES) throw new Error("response too large"); // leaving the loop cancels the download
+    chunks.push(c);
+  }
+  return Buffer.concat(chunks);
 }
 
 /** "/p/....pdf" from the page's JSON-LD contentUrl (any host: the file lives on this site too). */

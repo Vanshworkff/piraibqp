@@ -124,9 +124,10 @@ function fit(font, str, size, min, width) {
   return { s, size };
 }
 
-/** Dotted lines after a question: 2 per mark (3 marks if unknown); none for multiple choice, questions that
- *  already have answer lines, or when off. */
-const linesFor = (it, o) => (o.space && o.space !== "none" && !it.mcq && !it.lined && !it.noSpace && !it.blank ? 2 * (it.marks || 3) : 0);
+/** Dotted lines after a question: 2 per mark (3 marks if unknown), or the item's own count (a writing task);
+ *  none for multiple choice, questions that already have answer lines, or when off. */
+const spaceOn = (it, o) => o.space && o.space !== "none" && !it.mcq && !it.lined && !it.noSpace && !it.blank;
+const linesFor = (it, o) => (spaceOn(it, o) ? it.lines || 2 * (it.marks || 3) : 0);
 const marksText = (m) => (m ? `  ·  [${m} mark${m === 1 ? "" : "s"}]` : "");
 
 /** Page 1 header: title, "30 marks · 60 min · …", topics, a name line, then a rule. Returns its height. */
@@ -175,6 +176,7 @@ function sourcesPage(out, o, fonts) {
     flow.text(qs, flow.size[0] - M - qw, flow.y + 10, 9, false, GRAY);
     let x = M + 10;
     x += link("paper", x, flow.y + 23, s.paperUrl) + 14;
+    if (s.textsUrl) x += link("text booklet", x, flow.y + 23, s.textsUrl) + 14;
     if (s.msUrl) link("markscheme", x, flow.y + 23, s.msUrl);
     flow.y += 32;
   }
@@ -192,12 +194,15 @@ async function questions(out, items, o, src, fonts) {
     const h0 = await flow.heightOf(it.regions[0]);
     if (!(flow.page && flow.bottom - flow.y - cap >= 0.85 * h0)) flow.ensure(cap + h0);
     if (cap) flow.caption(`Q${n + 1}  ·  ${it.label}${marksText(it.marks)}`);
-    for (const r of it.regions) {
+    // it.breaks: Map(region index -> marks) to put lines after each part instead of after the whole question
+    const perPart = spaceOn(it, o) && it.breaks?.size > 1;
+    for (const [ri, r] of it.regions.entries()) {
       const h = await flow.heightOf(r);
       if (!flow.fitsShrunk(h)) flow.ensure(h);
       flow.y += (await flow.stamp(r)) + 4;
+      if (perPart && it.breaks.get(ri) > 0) flow.writingBox(2 * it.breaks.get(ri));
     }
-    const lines = linesFor(it, o);
+    const lines = perPart ? 0 : linesFor(it, o);
     if (lines) flow.writingBox(lines);
     else if (it.blank && o.space && o.space !== "none") {
       // no marks given: plain empty space, then the next question (a new page if it would not fit)
@@ -267,12 +272,14 @@ async function answerKey(out, items, o, src, fonts) {
       continue;
     }
     const needHdr = it.answerHeader && state.hdr !== it.answerHeader.file;
-    flow.ensure(CAP_H + (await flow.heightOf(it.answer[0])) + (needHdr ? await flow.heightOf(it.answerHeader) : 0));
+    const need = CAP_H + (await flow.heightOf(it.answer[0])) + (needHdr ? await flow.heightOf(it.answerHeader) : 0);
+    if (!(flow.page && flow.bottom - flow.y >= 0.85 * need)) flow.ensure(need);
     if (needHdr && !state.pendingHeader && state.hdr !== it.answerHeader.file) state.pendingHeader = it.answerHeader;
     await flushHeader();
     flow.caption(head);
     for (const r of it.answer) {
-      flow.ensure(await flow.heightOf(r));
+      const h = await flow.heightOf(r);
+      if (!flow.fitsShrunk(h)) flow.ensure(h);
       await flushHeader();
       flow.y += (await flow.stamp(r)) + 4;
     }
@@ -305,7 +312,9 @@ async function newDoc(title) {
 /**
  * items: [{label, marks, regions:[{file,page,y0,y1}], answer:[{file,page,y0,y1,cell?,x0?,x1?}], answerHeader}]
  * o: {title, header: [lines], outDir, answerKey: appended|separate|none, space: none|lines, cover (page-1 header),
- *     captions, file (output name without .pdf), sources: [{title, session, paperUrl, msUrl, questions}]}
+ *     captions, file (output name without .pdf), sources: [{title, session, paperUrl, msUrl, textsUrl, questions}]}
+ * item extras: lines (own number of writing lines), breaks (Map region index -> marks: lines after each part),
+ *     lined/mcq/noSpace (no lines), blank (plain space in points)
  */
 export async function build(items, o) {
   fs.mkdirSync(o.outDir, { recursive: true });

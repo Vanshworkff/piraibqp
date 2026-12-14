@@ -167,3 +167,104 @@ test("writing space: any numbered document is read (lists, '1)', marks or none)"
   assert.deepEqual(qs.map((q) => [q.label, q.marks]), [["1", null], ["2", 2], ["3", 6]]);
   assert.ok(qs.preface?.length, "text before question 1 is kept");
 });
+
+test("language acquisition: subjects, booklet roles, sections and writing lines", async () => {
+  const { isAcquisition } = await import("../src/library.js");
+  assert.ok(isAcquisition("French B") && isAcquisition("Spanish ab initio") && !isAcquisition("Biology"));
+  assert.equal(metaFromTitle("French B paper 2 reading comprehension text booklet TZ1 SL French").part, "texts");
+  assert.equal(metaFromTitle("Spanish ab initio P2 Listening").part, "listening");
+  assert.equal(metaFromTitle("French B paper 1 question booklet HL").part, "reading");
+  assert.equal(metaFromTitle("French B paper 1 HL French").part, null);
+  const { Library } = await import("../src/library.js");
+  const e = (title, session = "May 2025") => ({ slug: title.replace(/\W+/g, "-").toLowerCase(), title, session, meta: metaFromTitle(title) });
+  const entries = [
+    e("French B paper 1 HL French"), e("French B paper 1 HL markscheme French"),
+    e("French B paper 2 reading comprehension question booklet HL French"), e("French B paper 2 reading comprehension text booklet HL French"),
+    e("French B paper 2 reading comprehension HL markscheme French"), e("French B listening comprehension HL French"),
+  ];
+  const papers = new Library().papers(entries, ["HL"], { acq: true });
+  assert.deepEqual(papers.map((p) => [p.meta.paper, p.role, !!p.texts, !!p.ms]).sort(), [["1", "writing", false, true], ["2", "reading", true, true]]);
+
+  const { findSections, linesForWords } = await import("../src/extract/language.js");
+  const bytes = await pdf([
+    [[42, 70, "Texte A"], [42, 100, "Il etait une fois une ville."], [42, 300, "Texte B"], [42, 330, "Un autre texte ici."]],
+    [[42, 70, "Texte C"], [42, 100, "Le dernier texte."], [42, 600, "Disclaimer: references"]],
+  ]);
+  const secs = findSections(new Pages(openPdf(bytes)));
+  assert.deepEqual(secs.map((s) => [s.key, s.regions.length, s.regions[0].page]), [["A", 1, 0], ["B", 1, 0], ["C", 1, 1]]);
+  assert.ok(secs[0].regions[0].y1 < 300 && secs[2].regions[0].y1 < 600, "sections stop at the next heading / references");
+  assert.equal(linesForWords("Écrivez entre 450 et 600 mots.", "HL"), 60);
+  assert.equal(linesForWords("Escriba entre 70 y 150 palabras. ... Escriba entre 70 y 150 palabras.", "SL"), 30);
+  assert.equal(linesForWords("no limit given", "SL"), 45);
+});
+
+test("writing space per part: cut after each [n]", async () => {
+  const { partsOf } = await import("../src/space.js");
+  const bytes = await pdf([[
+    [44, 100, "1."], [70, 100, "A ball is thrown upwards."],
+    [70, 130, "(a) State the force on the ball."], [520, 130, "[1]"],
+    [70, 170, "(b) (i) Calculate the height."], [520, 170, "[2]"],
+    [70, 210, "(ii) Explain the energy change."], [520, 210, "[3]"],
+  ]]);
+  const pg = new Pages(openPdf(bytes));
+  const segs = partsOf(pg, [{ page: 0, y0: 95, y1: 220 }]);
+  assert.deepEqual(segs.map((s) => s.marks), [1, 2, 3]);
+  assert.ok(segs[0].regions[0].y1 < 165 && segs[1].regions[0].y0 >= segs[0].regions[0].y1);
+  assert.equal(partsOf(pg, [{ page: 0, y0: 95, y1: 140 }]).length, 1, "one tag: no split");
+});
+
+test("topics: questions are tagged part by part, weighted by marks", async () => {
+  const { classifyQuestion } = await import("../src/classify.js");
+  const model = buildModel([{ key: "A", subs: [
+    { code: "A1.1", name: "Water", text: "hydrogen bonds cohesion adhesion solvent polar water molecules" },
+    { code: "C1.1", name: "Enzymes and metabolism", text: "enzyme active site substrate denaturation temperature pH" },
+  ] }]);
+  const r = classifyQuestion(model, "1. (a) Explain cohesion between water molecules by hydrogen bonds. [4]\n(b) State the effect of temperature on the enzyme active site. [2]", 6);
+  assert.equal(r.codes[0], "A1.1");
+  assert.ok(r.share["C1.1"] > 0 && r.share["A1.1"] > r.share["C1.1"]);
+});
+
+test("settings: only changes are saved; old 0.5 defaults are dropped", async () => {
+  const { saveSettings, settings, sub } = await import("../src/paths.js");
+  fs.writeFileSync(sub("settings.json"), JSON.stringify({ cacheMB: 200, answerKey: "appended", outDir: "/tmp/x" }));
+  assert.equal(settings().cacheLimitMB, 500);
+  saveSettings({ spacePer: "question" });
+  const saved = JSON.parse(fs.readFileSync(sub("settings.json"), "utf8"));
+  assert.equal(saved.cacheMB, undefined);
+  assert.equal(saved.spacePer, "question");
+  assert.equal(saved.cacheLimitMB, undefined, "defaults are not written");
+  fs.writeFileSync(sub("settings.json"), "[1,2]");
+  assert.equal(settings().spacePer, "part");
+});
+
+test("site: the mirror takes over when the main site cannot be reached", async () => {
+  const http = await import("node:http");
+  const { execFile } = await import("node:child_process");
+  const page = '<a class="file-row" href="/past-papers-by-subject/biology"><span>Biology</span><span class="file-size">9</span></a>';
+  const srv = http.createServer((req, res) => res.end(req.url === "/past-papers-by-subject" ? page : "")).listen(0, "127.0.0.1");
+  await new Promise((r) => srv.once("listening", r));
+  const code = `const { Site } = await import(${JSON.stringify(new URL("../src/site.js", import.meta.url).href)}); const s = new Site(); const l = await s.subjects(); console.log(JSON.stringify([l[0].name, s.base]));`;
+  const out = await new Promise((res, rej) => execFile(process.execPath, ["--input-type=module", "-e", code], {
+    env: { ...process.env, PIRAIBQP_SITE: "http://127.0.0.1:9", PIRAIBQP_FALLBACK: `http://127.0.0.1:${srv.address().port}` }, timeout: 60000,
+  }, (err, stdout, stderr) => (err ? rej(new Error(stderr || err.message)) : res(stdout))));
+  const port = srv.address().port;
+  srv.close();
+  assert.deepEqual(JSON.parse(out), ["Biology", `http://127.0.0.1:${port}`]);
+});
+
+test("search: every year is used, spread out, and paying paper kinds come first", async () => {
+  const { spreadOrder, PaperQueue } = await import("../src/search.js");
+  assert.deepEqual(spreadOrder(5), [0, 4, 2, 1, 3]);
+  const sk = (s) => Number(s.slice(-4)) * 2 + (s.startsWith("Nov") ? 1 : 0);
+  const papers = [];
+  for (let y = 2010; y <= 2025; y++) for (const n of ["1", "2"]) papers.push({ slug: `p${y}-${n}`, session: `May ${y}`, meta: { paper: n, level: "HL" } });
+  const q = new PaperQueue(papers, sk);
+  const first = q.next(4);
+  const years = first.map((p) => Number(p.session.slice(-4)));
+  assert.ok(years.includes(2025) && years.includes(2010), "newest and oldest years come first");
+  assert.deepEqual(new Set(first.map((p) => p.meta.paper)), new Set(["1", "2"]), "both kinds of paper from the start");
+  for (const p of first) q.record(p, p.meta.paper === "2" ? 20 : 0);
+  assert.ok(q.next(4).every((p) => p.meta.paper === "2"), "a kind with no matches at all goes to the back");
+  assert.equal(q.take((p) => p.slug === "p2015-1").length, 1);
+  assert.equal(q.size, papers.length - 9);
+});

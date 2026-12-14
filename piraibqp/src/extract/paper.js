@@ -17,7 +17,9 @@ const WORDS = /[A-Za-zÀ-ÿ]{3,}/;
 
 export function isBlankPage(blocks) {
   const body = blocks.filter((b) => b.y0 >= HEADER_Y && b.y0 < FOOTER_Y && (b.text || b.img));
-  return body.length > 0 && body.length <= 3 && BLANK.test(body.map((b) => b.text).join(" "));
+  const text = body.map((b) => b.text).join(" ");
+  // "Please do not write on this page." (English papers: one block; trilingual papers: three languages)
+  return body.length > 0 && body.length <= 12 && text.length < 400 && BLANK.test(text);
 }
 
 const hasText = (blocks) => blocks.some((b) => b.img || WORDS.test(b.text.replace(/[\x00-\x1f�]/g, " ")));
