@@ -116,7 +116,7 @@ function writable(dir) {
 export function canSelfUpdate() {
   const kind = installKind();
   if (kind === "bundle") return writable(BUNDLE_DIR);
-  if (kind === "git") return checkoutClean(checkoutRoot());
+  if (kind === "git") return !process.env.PIRAIBQP_NO_GIT_UPDATE && checkoutClean(checkoutRoot());
   return false;
 }
 
@@ -134,7 +134,7 @@ function checkoutClean(root) {
 /** What the user should do by hand when the app cannot update itself. */
 export function manualHint(info) {
   const kind = installKind();
-  if (kind === "git") return `This copy runs from a git checkout (${checkoutRoot()}). Commit or stash your changes, then update it with:  git pull`;
+  if (kind === "git") return process.env.PIRAIBQP_NO_GIT_UPDATE ? "PIRAIBQP_NO_GIT_UPDATE is set: this checkout is not updated by piraibqp." : `This copy runs from a git checkout (${checkoutRoot()}). Commit or stash your changes, then update it with:  git pull`;
   const get = `Download the installer for your system from https://github.com/${REPO}/releases`;
   if (kind === "npm-global" || kind === "npm-local" || kind === "npx")
     return `piraibqp is no longer updated on npm. ${get}; installed copies update themselves.${kind === "npx" ? "" : `\nThen remove the npm copy:  ${kind === "npm-global" && process.platform !== "win32" ? "sudo " : ""}npm uninstall${kind === "npm-global" ? " -g" : ""} piraibqp`}`;
@@ -191,23 +191,50 @@ export function installArchive(tgz, expected, version, bundleDir) {
  * Git checkout: fetch the release tag v<version> from `remote` (GitHub by default; whatever "origin" is set to is
  * not used) and fast-forward to it: local commits that the tag does not contain are never overwritten. Then reinstall
  * the dependencies from the lockfile, without running install scripts.
+ * All or nothing: node_modules is moved aside before the install, and if anything fails after the checkout moved,
+ * node_modules and the old commit are put back. An error with `changed = true` means that rolling back failed too
+ * (the files on disk are not in a known state: the app should stop).
+ * install: true (npm ci), false (skip) or [command, ...args] (tests).
  */
 export function updateCheckout(root, version, { remote = `https://github.com/${REPO}.git`, install = true } = {}) {
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error("unexpected version");
   if (!checkoutClean(root)) throw new Error("this checkout has local changes (or git is missing): commit or stash them, then run  git pull");
   const tag = `v${version}`;
-  git(root, ["fetch", "--no-tags", "--quiet", remote, `refs/tags/${tag}:refs/tags/${tag}`]);
-  git(root, ["merge", "--ff-only", "--quiet", tag]);
   const pkgDir = path.join(root, "piraibqp");
-  if (readJSON(path.join(pkgDir, "package.json"), {}).version !== version) throw new Error(`the checkout is not at ${version} after the update`);
-  if (install) {
-    execFileSync(process.platform === "win32" ? "npm.cmd" : "npm", ["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error"], {
-      cwd: pkgDir,
-      stdio: "ignore",
-      shell: process.platform === "win32", // fixed arguments only
-      timeout: 600000,
-    });
+  const modules = path.join(pkgDir, "node_modules");
+  const aside = `${modules}.old`;
+  const before = git(root, ["rev-parse", "HEAD"]).trim();
+  git(root, ["fetch", "--no-tags", "--quiet", remote, `refs/tags/${tag}:refs/tags/${tag}`]);
+  let movedModules = false;
+  try {
+    git(root, ["merge", "--ff-only", "--quiet", tag]);
+    if (readJSON(path.join(pkgDir, "package.json"), {}).version !== version) throw new Error(`the checkout is not at ${version} after the update`);
+    if (install) {
+      fs.rmSync(aside, { recursive: true, force: true });
+      if (fs.existsSync(modules)) {
+        fs.renameSync(modules, aside);
+        movedModules = true;
+      }
+      const [cmd, ...args] = Array.isArray(install)
+        ? install
+        : [process.platform === "win32" ? "npm.cmd" : "npm", "ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error"];
+      execFileSync(cmd, args, { cwd: pkgDir, stdio: "ignore", shell: !Array.isArray(install) && process.platform === "win32", timeout: 600000 }); // fixed arguments only
+    }
+  } catch (e) {
+    try {
+      if (movedModules) {
+        fs.rmSync(modules, { recursive: true, force: true }); // whatever the failed install left
+        fs.renameSync(aside, modules);
+      }
+      git(root, ["reset", "--keep", "--quiet", before]); // the tree was clean: nothing of yours is touched
+    } catch (r) {
+      const err = new Error(`the update failed (${String(e.message || e).split("\n")[0]}) and could not be undone (${String(r.message || r).split("\n")[0]}). Check ${root} with git status`);
+      err.changed = true;
+      throw err;
+    }
+    throw new Error(`the update failed (${String(e.message || e).split("\n")[0]}); nothing was changed`);
   }
+  if (movedModules) fs.rmSync(aside, { recursive: true, force: true });
 }
 
 /** Update this copy to info.version. Returns a message for the user. */

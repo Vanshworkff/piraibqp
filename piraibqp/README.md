@@ -51,6 +51,9 @@ example `/opt` on Linux), it tells you which file to download instead.
 offer appears. Accepting fetches the release's tag (`v<version>`) from github.com, fast-forwards the checkout to it and
 reinstalls the dependencies from the lockfile (`npm ci --omit=dev --ignore-scripts`). It never overwrites work: with
 uncommitted changes, or local commits the tag does not contain, it stops and tells you to run `git pull` yourself.
+It moves whatever branch is checked out, and only when that branch can fast-forward to the release tag. The update is
+all or nothing: `node_modules` is set aside during the install, and if the install fails the old `node_modules` and the
+old commit are restored. Set `PIRAIBQP_NO_GIT_UPDATE=1` to turn it off, e.g. in a development checkout.
 
 To check right away: **Settings → Check for updates**, or `piraibqp update`.
 

@@ -125,6 +125,22 @@ test("update: a git checkout fast-forwards to the release tag, and never overwri
     assert.throws(() => updateCheckout(root, "1.1.0; rm -rf /", { remote: origin, install: false }), /unexpected version/);
     updateCheckout(root, "1.1.0", { remote: origin, install: false });
     assert.equal(JSON.parse(fs.readFileSync(path.join(root, "piraibqp", "package.json"), "utf8")).version, "1.1.0");
+    // a failing install is rolled back: same commit, same node_modules, nothing left over
+    release(origin, "1.1.5");
+    const pkg = path.join(root, "piraibqp");
+    fs.mkdirSync(path.join(pkg, "node_modules"));
+    fs.writeFileSync(path.join(pkg, "node_modules", "marker"), "old");
+    const head = execFileSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" });
+    const broken = [process.execPath, "-e", "require('fs').mkdirSync('node_modules'); require('fs').writeFileSync('node_modules/partial','x'); process.exit(1)"];
+    assert.throws(() => updateCheckout(root, "1.1.5", { remote: origin, install: broken }), /nothing was changed/);
+    assert.equal(execFileSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }), head);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(pkg, "package.json"), "utf8")).version, "1.1.0");
+    assert.ok(fs.existsSync(path.join(pkg, "node_modules", "marker")) && !fs.existsSync(path.join(pkg, "node_modules", "partial")));
+    assert.ok(!fs.existsSync(path.join(pkg, "node_modules.old")));
+    // a working install replaces node_modules and removes the old copy
+    updateCheckout(root, "1.1.5", { remote: origin, install: [process.execPath, "-e", "require('fs').mkdirSync('node_modules'); require('fs').writeFileSync('node_modules/new','x')"] });
+    assert.ok(fs.existsSync(path.join(pkg, "node_modules", "new")) && !fs.existsSync(path.join(pkg, "node_modules", "marker")) && !fs.existsSync(path.join(pkg, "node_modules.old")));
+    assert.equal(JSON.parse(fs.readFileSync(path.join(pkg, "package.json"), "utf8")).version, "1.1.5");
     // local edits block the update; the tag is not fetched into a dirty tree
     release(origin, "1.2.0");
     fs.writeFileSync(path.join(root, "piraibqp", "package.json"), "{}");
