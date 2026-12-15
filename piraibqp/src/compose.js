@@ -176,7 +176,7 @@ function sourcesPage(out, o, fonts) {
     flow.text(qs, flow.size[0] - M - qw, flow.y + 10, 9, false, GRAY);
     let x = M + 10;
     x += link("paper", x, flow.y + 23, s.paperUrl) + 14;
-    if (s.textsUrl) x += link("text booklet", x, flow.y + 23, s.textsUrl) + 14;
+    if (s.textsUrl) x += link(s.textsLabel || "text booklet", x, flow.y + 23, s.textsUrl) + 14;
     if (s.msUrl) link("markscheme", x, flow.y + 23, s.msUrl);
     flow.y += 32;
   }
@@ -190,10 +190,22 @@ async function questions(out, items, o, src, fonts) {
   }
   for (const [n, it] of items.entries()) {
     if (!it.regions.length) continue;
+    if (it.insert) {
+      // a case study / source booklet: from a new page, not numbered, no writing space
+      if (!flow.page || flow.y > M + 12) flow.newPage();
+      flow.caption(it.label);
+      for (const r of it.regions) {
+        const h = await flow.heightOf(r);
+        if (!flow.fitsShrunk(h)) flow.ensure(h);
+        flow.y += (await flow.stamp(r)) + 4;
+      }
+      flow.y = flow.bottom + 1; // its questions start on the next page
+      continue;
+    }
     const cap = o.captions === false ? 0 : CAP_H;
     const h0 = await flow.heightOf(it.regions[0]);
     if (!(flow.page && flow.bottom - flow.y - cap >= 0.85 * h0)) flow.ensure(cap + h0);
-    if (cap) flow.caption(`Q${n + 1}  ·  ${it.label}${marksText(it.marks)}`);
+    if (cap) flow.caption(`Q${it.num ?? n + 1}  ·  ${it.label}${marksText(it.marks)}`);
     // it.breaks: Map(region index -> marks) to put lines after each part instead of after the whole question
     const perPart = spaceOn(it, o) && it.breaks?.size > 1;
     for (const [ri, r] of it.regions.entries()) {
@@ -256,7 +268,8 @@ async function answerKey(out, items, o, src, fonts) {
     grid = [];
   };
   for (const [i, it] of items.entries()) {
-    const n = i + 1;
+    if (it.insert) continue;
+    const n = it.num ?? i + 1;
     if (it.answer.length === 1 && it.answer[0].cell) {
       grid.push([n, it]);
       continue;

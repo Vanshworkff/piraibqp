@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import * as p from "@clack/prompts";
 import { build } from "./compose.js";
+import { contentRegions } from "./extract/language.js";
 import { findQuestions } from "./extract/paper.js";
 import { openPdf, Pages } from "./pdf.js";
 import { Library, sessionKey, sessionYear } from "./library.js";
@@ -50,6 +51,9 @@ const shortRef = (e, withLevel) =>
   [`${e.session.startsWith("Nov") ? "N" : "M"}${e.session.slice(-2)}`, `P${e.meta.paper || "?"}`, e.meta.tz, withLevel ? e.meta.level : null].filter(Boolean).join(" ");
 
 const MAX_MARKS = 150;
+/** "case study", "source booklet", "text booklet"... from a booklet's title. */
+const bookletName = (e) =>
+  (e.title.match(/case study|pre-?released? statement|resources? booklet|source booklet|text booklet/i)?.[0] || "booklet").toLowerCase().replace("resources", "resource");
 const ver = () => dim(`piraibqp v${VERSION}`);
 /** Every run ends with the version, so it is on screen however far the menus scrolled. */
 const outro = (s = "") => p.outro(`${s}${s ? "   " : ""}${ver()}`);
@@ -483,7 +487,31 @@ async function flow() {
     const hlOnlyOk = level.includes("HL");
 
     // 4. papers of every year the site has; the search reads only as many as it needs (see search.js)
-    const papers = lib.papers(entries, level, { acq });
+    let papers = lib.papers(entries, level, { acq, lit: /^English A/i.test(subject.name) });
+    // paper types: all of them, or just some (asked when there is more than one; language subjects choose skills)
+    const typeList = [...new Set(papers.map((e) => e.meta.paper || "?"))].sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
+    let paperTypes = null;
+    if (!acq && typeList.length > 1) {
+      const yearsOfType = (t) => {
+        const ys = papers.filter((e) => (e.meta.paper || "?") === t).map((e) => sessionYear(e.session));
+        return Math.min(...ys) === Math.max(...ys) ? `${ys[0]}` : `${Math.min(...ys)}–${Math.max(...ys)}`;
+      };
+      const pick = ask(await p.multiselect({
+        message: `Paper types  ${dim("(space to toggle, enter to confirm)")}`,
+        options: typeList.map((t) => {
+          const list = papers.filter((e) => (e.meta.paper || "?") === t);
+          const withB = list.filter((e) => e.texts);
+          const extra = withB.length ? ` · with ${bookletName((withB.find((e) => /case study|pre-?released/i.test(e.texts.title)) ? { title: "case study" } : withB[0].texts))}` : "";
+          return { value: t, label: t === "?" ? "Other papers" : `Paper ${t}`, hint: `${yearsOfType(t)} · ${list.length} papers${extra}` };
+        }),
+        initialValues: typeList,
+        required: true,
+      }));
+      if (pick.length < typeList.length) {
+        paperTypes = pick;
+        papers = papers.filter((e) => pick.includes(e.meta.paper || "?"));
+      }
+    }
     // before the current syllabus, paper 3 was the options paper: some options are now core topics (e.g. rigid
     // bodies), others are no longer taught, so a question from one counts only if its main subtopic was chosen
     const oldOption = (q) => !!syllabus?.year && q.paper.meta.paper === "3" && sessionYear(q.paper.session) < syllabus.year;
@@ -519,7 +547,8 @@ async function flow() {
       return Math.min(marksOf(f.filter((q) => q.mcq)), 0.3 * finder.want) + marksOf(f.filter((q) => !q.mcq));
     };
     // papers already read on this computer (any year) cost nothing: they are always searched
-    const ready = (e) => !!lib.extracted(e.slug, acq) && (!e.texts || !!lib.extracted(e.texts.slug, acq));
+    // (other subjects' case study / source booklets are fetched only for the papers the picked questions come from)
+    const ready = (e) => !!lib.extracted(e.slug, acq) && (!acq || !e.texts || !!lib.extracted(e.texts.slug, acq));
     const finder = { used: queue.take(ready), qs: [], failed: [], fetched: 0, want: 1, chain: Promise.resolve(), error: null, onProgress: null };
     const MAX_FETCH = 60; // new papers per build at most: about a minute of downloads
     // a paper should mix years: keep reading until the matching questions come from at least 5 different years
@@ -540,7 +569,7 @@ async function flow() {
           const batch = queue.next(4, (e) => unseen.has(e.meta.paper || "?"));
           finder.fetched += batch.length;
           finder.used.push(...batch);
-          const res = await lib.prepare(batch.flatMap((e) => [e, e.texts]), () => finder.onProgress?.());
+          const res = await lib.prepare(batch.flatMap((e) => [e, acq ? e.texts : null]), () => finder.onProgress?.());
           finder.failed.push(...res.failed);
           finder.qs = match(finder.used);
           if (chosen) {
@@ -675,7 +704,9 @@ async function flow() {
     if (acq) for (const k of skills) topicParts.push(k === "reading" ? "Reading" : "Writing"), fileParts.push(k === "reading" ? "Reading" : "Writing");
     const topicNote = topicParts.length > 6 ? `${topicParts.slice(0, 5).join(", ")} +${topicParts.length - 5}` : topicParts.join(", ");
     const levelName = level.length > 1 ? "SL+HL" : level[0];
-    const title = `${subject.name} ${levelName}${topicNote ? ` · ${topicNote}` : ""}`;
+    const typeNote = paperTypes ? paperTypes.map((t) => `P${t}`).join(" ") : "";
+    if (typeNote) fileParts.unshift(typeNote);
+    const title = `${subject.name} ${levelName}${typeNote ? ` · ${paperTypes.map((t) => `Paper ${t}`).join(", ")}` : ""}${topicNote ? ` · ${topicNote}` : ""}`;
     const answerKey = cfg.answerKey;
     const space = cfg.writingSpace ? "lines" : "none";
 
@@ -704,8 +735,46 @@ async function flow() {
       }));
       const opened = new Map();
       const pagesOf = (file) => opened.get(file) || opened.set(file, new Pages(openPdf(fs.readFileSync(file)))).get(file);
+      // what a paper's questions are about, printed before them: a case study or sources printed in the paper
+      // before question 1 (Business management from 2024), else the paper's separate case study / source booklet
+      const inserts = new Map(); // paper slug -> {name, regions}
+      if (!acq) {
+        for (const pp of used) {
+          const first = Math.min(...(lib.extracted(pp.slug)?.questions || []).map((q) => q.regions[0]?.page ?? Infinity));
+          if (!(first > 1 && first < Infinity)) continue;
+          const pg = pagesOf(files.get(pp.slug));
+          const regs = contentRegions(pg, { fromPage: 1 }).filter((r) => r.page < first);
+          if (regs.reduce((n, r) => n + pg.textIn(r.page, r.y0, r.y1).length, 0) < 600) continue;
+          inserts.set(pp.slug, { name: pp.texts ? "case study" : "source material", regions: regs.map((r) => ({ ...r, file: files.get(pp.slug) })) });
+        }
+        const booklets = used.filter((pp) => pp.texts && !inserts.has(pp.slug));
+        if (booklets.length) {
+          s.message(progressLine("Getting case studies and source booklets", done / steps));
+          const res = await lib.prepare(booklets.map((pp) => pp.texts));
+          if (res.failed.length) p.log.warn(`${res.failed.length} booklet${res.failed.length > 1 ? "s" : ""} could not be read (${res.failed[0].title}: ${res.failed[0].error})`);
+          for (const pp of booklets) {
+            const regs = lib.extracted(pp.texts.slug, true)?.content || [];
+            if (!regs.length) continue;
+            const file = await lib.pdf(pp.texts.slug);
+            inserts.set(pp.slug, { name: bookletName(pp.texts), regions: regs.map((r) => ({ ...r, file })) });
+          }
+        }
+        // a paper's questions stay together (in question order) after what they are about
+        const firstAt = new Map();
+        picked.forEach((q, i) => inserts.has(q.paper.slug) && !firstAt.has(q.paper.slug) && firstAt.set(q.paper.slug, i));
+        const idx = new Map(picked.map((q, i) => [q, i]));
+        const rank = (q) => (inserts.has(q.paper.slug) ? firstAt.get(q.paper.slug) : idx.get(q));
+        picked.sort((a, b) => rank(a) - rank(b) || (inserts.has(a.paper.slug) && a.paper.slug === b.paper.slug ? String(a.label).localeCompare(String(b.label), "en", { numeric: true }) : idx.get(a) - idx.get(b)));
+      }
       const list = [];
+      const inserted = new Set();
       for (const q of picked) {
+        const ins = inserts.get(q.paper.slug);
+        if (ins && !inserted.has(q.paper.slug)) {
+          inserted.add(q.paper.slug);
+          list.push({ insert: true, label: `${ins.name[0].toUpperCase()}${ins.name.slice(1)} · ${shortRef(q.paper, level.length > 1)}`, paperSlug: q.paper.slug, marks: null, mcq: false, lined: true, lines: 0,
+            regions: ins.regions, answer: [], answerHeader: null, source: q.paper });
+        }
         const msFile = q.answer.length ? await lib.pdf(q.answer[0].doc || q.paper.ms.slug) : null;
         const file = files.get(q.paper.slug) || (await lib.pdf(q.paper.slug));
         // page furniture some papers print inside a question's area ("Do not write solutions on this page.")
@@ -728,25 +797,33 @@ async function flow() {
         list.push(space !== "none" && !acq ? withParts(item, pagesOf(file), cfg.spacePer) : item);
       }
       tick();
+      // question numbers (booklets are not numbered); a booklet says which questions it is for
+      let num = 0;
+      for (const it of list) if (!it.insert) it.num = ++num;
+      for (const it of list.filter((x) => x.insert)) {
+        const ns = list.filter((x) => !x.insert && x.source.slug === it.paperSlug).map((x) => x.num);
+        if (ns.length) it.label += ` · for Q${ns.length > 1 && ns.at(-1) - ns[0] === ns.length - 1 ? `${ns[0]}–Q${ns.at(-1)}` : ns.join(", Q")}`;
+      }
       const sources = used.map((pp) => ({
         title: pp.title,
         session: pp.session,
         paperUrl: `${BASE}/documents/${pp.slug}`,
         msUrl: pp.ms ? `${BASE}/documents/${pp.ms.slug}` : null,
         textsUrl: pp.texts ? `${BASE}/documents/${pp.texts.slug}` : null,
-        questions: list.map((it, i) => (it.source === pp ? i + 1 : 0)).filter(Boolean),
+        textsLabel: pp.texts ? bookletName(pp.texts) : null,
+        questions: list.filter((it) => !it.insert && it.source === pp).map((it) => it.num),
       }));
       const outs = await build(list, {
         title,
         file: paperFileName(subject.name, levelName, fileParts, total),
-        header: [`${total} marks · ${minutes} min · ${list.length} ${acq ? "items" : "questions"} · ${new Date().toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}`, chosen && !acq ? `Topics: ${topicParts.join(", ")}` : ""],
+        header: [`${total} marks · ${minutes} min · ${list.filter((it) => !it.insert).length} ${acq ? "items" : "questions"} · ${new Date().toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}`, chosen && !acq ? `Topics: ${topicParts.join(", ")}` : ""],
         outDir,
         answerKey,
         space,
         sources,
       });
       return { list, outs };
-    }, ({ list }) => `Built ${list.length} ${acq ? "items" : "questions"} · ${list.reduce((n, i) => n + (i.marks || 0), 0)} marks`);
+    }, ({ list }) => `Built ${list.filter((i) => !i.insert).length} ${acq ? "items" : "questions"} · ${list.reduce((n, i) => n + (i.marks || 0), 0)} marks${list.some((i) => i.insert) ? ` · with ${list.filter((i) => i.insert).length} case stud${list.filter((i) => i.insert).length > 1 ? "ies/booklets" : "y/booklet"}` : ""}`);
     lib.trimCache();
     rememberUsed(picked.map(qid));
     saveSettings({ subject: subject.slug, marks, outDir });

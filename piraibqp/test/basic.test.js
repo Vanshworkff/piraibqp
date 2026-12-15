@@ -281,3 +281,25 @@ test("built-in guide: Business management topics without downloading the guide",
   assert.equal(classifyQuestion(model, "Calculate the break-even quantity and the margin of safety. [4]", [4]).codes[0], "5.5");
   assert.equal(classifyQuestion(model, "Explain one advantage for WW of being a product-orientated business. [4]", [4]).codes[0], "4.1");
 });
+
+test("booklets: a case study or resource booklet is paired with its paper; English A gets marks", async () => {
+  const { Library } = await import("../src/library.js");
+  const { metaFromTitle } = await import("../src/extract/meta.js");
+  const lib = Object.create(Library.prototype);
+  const e = (title, session = "May 2019") => ({ slug: title.replace(/\W+/g, "-"), title, session, meta: metaFromTitle(title) });
+  const list = [
+    e("Business management paper 1 SL"), e("Business management paper 1 HL"), e("Business management paper 2 HL"),
+    e("Business management paper 1 case study HLSL"), e("Business management paper 1 pre-released statement HLSL"),
+  ];
+  const geo = [e("Geography paper 2 question booklet HLSL TZ1"), e("Geography paper 2 resource booklet HLSL TZ1"), e("Geography paper 2 resource booklet HLSL TZ2")];
+  assert.equal(metaFromTitle("Business management paper 1 case study HLSL").part, "booklet");
+  const ps = [...lib.papers(list, ["HL", "SL"]), ...lib.papers(geo, ["HL", "SL"])]; // one subject's list at a time
+  const by = (t) => ps.find((p) => p.title === t);
+  assert.equal(ps.length, 4, "booklets are not papers");
+  assert.equal(by("Business management paper 1 SL").texts.title, "Business management paper 1 case study HLSL");
+  assert.equal(by("Business management paper 1 HL").texts.title, "Business management paper 1 case study HLSL");
+  assert.equal(by("Business management paper 2 HL").texts, null);
+  assert.equal(by("Geography paper 2 question booklet HLSL TZ1").texts.title, "Geography paper 2 resource booklet HLSL TZ1");
+  const lit = lib.papers([e("English A Language and literature paper 1 HL")], ["HL"], { lit: true });
+  assert.ok(lit[0].lit);
+});

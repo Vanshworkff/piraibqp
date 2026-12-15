@@ -76,15 +76,18 @@ Type to filter, `↑↓` to move, `space` to select, `enter` to confirm, `?` (on
    ab initio, see below).
 2. **Level**: HL, SL or SL + HL (HL-only subtopics are hidden for SL; duplicate SL/HL questions are dropped). Asked
    only when the subject has both levels.
-3. **Topics**, then **Subtopics** (all of them, or choose). Maths has short, revision-style names written for
+3. **Paper types**: all of them (preselected) or just some, e.g. only Paper 2. Each shows the years it covers, how
+   many papers there are, and whether it comes with a case study or resource booklet. Asked when the subject has
+   more than one paper type (language acquisition courses choose reading/writing instead).
+4. **Topics**, then **Subtopics** (all of them, or choose). Maths has short, revision-style names written for
    piraibqp: *Number & Algebra → Sequences & Series, Exponents & Logs, Complex Numbers…*. The sciences use their
    guide's names (*A · Unity and diversity → A1.1 Water…*). HL-only subtopics are hidden for SL.
-4. **Marks**: the total you want, up to 150. Questions are spread across the chosen subtopics.
-5. **Duration**: 2 minutes per mark is filled in; type another number to change it.
-6. **Folder**: where the PDF goes.
+5. **Marks**: the total you want, up to 150. Questions are spread across the chosen subtopics.
+6. **Duration**: 2 minutes per mark is filled in; type another number to change it.
+7. **Folder**: where the PDF goes.
 
 piraibqp starts downloading the newest papers while you pick topics, and finding questions while you answer
-steps 4–6, with a green progress bar while it works.
+steps 5–7, with a green progress bar while it works.
 
 **The paper**: page 1 starts with a short header (title; marks · minutes · questions · date; topics; a Name line),
 then the questions, each with a small caption like `N25 P1B TZ1 Q1 · A1.2 · [8 marks]` (session, paper, time zone,
@@ -109,7 +112,16 @@ paper. Only when there are not enough new ones are some of them used again, and 
 - **Check for updates**: checks GitHub now (it is also checked every time piraibqp starts).
 - **Clear cache**: deletes downloaded PDFs, extracted questions, topic lists and the 14-day question history.
 
-You don't pick years or papers: piraibqp searches **every year the site has** (often 2010 to now), but downloads only
+**Case studies and source booklets**: when questions come from a paper that is about a separate document, that
+document is printed (once, from a new page, without writing space) right before those questions, which are kept
+together, and its caption says which questions it is for (`Case study · M14 P1 · for Q1–Q3`). This covers Business
+management paper 1 case studies (and, from 2024, the case study printed in paper 1 itself and the resources in
+paper 3), Geography, ESS, History, Digital Society, ITGS and Computer science case studies, resource, source and
+text booklets. It is downloaded only for the papers the chosen questions come from, and the sources page links to it.
+**English A** (Language and literature, Literature): each text to analyse (paper 1) counts as 20 marks and each
+essay question (paper 2) as 30, with room for a full answer; texts the IB removed for copyright reasons are skipped.
+
+You don't pick years: piraibqp searches **every year the site has** (often 2010 to now), but downloads only
 as many papers as it needs (two at a time, at most 60 per build). Papers already on your computer are searched
 first; new ones are taken spread over the years (newest, oldest, middle, ...) and mixing paper 1, 2 and 3, and it
 keeps going until there are enough matching questions from at least 5 different years. Every paper type (paper 1,

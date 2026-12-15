@@ -20,7 +20,9 @@ export function metaFromTitle(raw) {
     paper,
     tz,
     // language acquisition booklets: the texts of a reading paper, a listening paper (needs audio), a reading paper
+    // other subjects: a separate booklet the questions are about (case study, sources, resources, maps)
     part: /text booklet|livret de textes|cuadernillo de textos/i.test(title) ? "texts"
+      : /case study|pre-?released? statement|resources? booklet|source booklet/i.test(title) ? "booklet"
       : /listening|compréhension orale|comprensión auditiva/i.test(title) ? "listening"
       : /question booklet|reading comprehension/i.test(title) ? "reading" : null,
     language: lang ? NORMAL[lang.toLowerCase()] || lang[0].toUpperCase() + lang.slice(1).toLowerCase() : "English",

@@ -22,7 +22,7 @@ const EXTRACT_VERSION = 3;
 const LANG_VERSION = 2;
 // a reading text the IB removed from the published paper cannot be practised
 const REMOVED = /(removed|supprimé|eliminado|entfernt|rimosso|verwijderd)[^.]{0,40}(copyright|droits d.auteur|derechos de autor|urheberrecht|diritti d.autore|auteursrecht)/i; // extra fields for language acquisition documents (sections, whole pages)
-const INDEX_VERSION = 4;
+const INDEX_VERSION = 5;
 const LANGUAGE_COURSE = / (A Literature|A Language and Literature|A1|A2|B|ab initio)$/i;
 
 const fileId = (slug) => {
@@ -97,19 +97,25 @@ export class Library {
    * Question papers (with their markscheme entry) for the chosen levels. Language acquisition: each paper
    * gets a role, "reading" (with its text booklet) or "writing"; listening papers and lone text booklets go.
    */
-  papers(entries, levels, { acq = false } = {}) {
+  papers(entries, levels, { acq = false, lit = false } = {}) {
     const ms = new Map(entries.filter((e) => e.meta.kind === "markscheme").map((e) => [pairKey(e.meta, e.session), e]));
     const texts = new Map(entries.filter((e) => e.meta.kind === "paper" && e.meta.part === "texts").map((e) => [pairKey(e.meta, e.session), e]));
+    const booklets = entries.filter((e) => e.meta.kind === "paper" && (e.meta.part === "texts" || e.meta.part === "booklet"));
     const tag = (e) => (e && acq ? { ...e, acq } : e);
     return entries
       .filter((e) => e.meta.kind === "paper" && (!e.meta.level || levels.includes(e.meta.level)))
-      .filter((e) => !acq || (e.meta.part !== "texts" && e.meta.part !== "listening"))
+      .filter((e) => (acq ? e.meta.part !== "texts" && e.meta.part !== "listening" : e.meta.part !== "texts" && e.meta.part !== "booklet"))
       .map((e) => {
         const key = pairKey(e.meta, e.session);
         const out = { ...tag(e), ms: tag(ms.get(key)) || null };
         if (acq) {
           out.texts = tag(texts.get(key)) || null;
           out.role = e.meta.part === "reading" || out.texts ? "reading" : "writing";
+        } else {
+          // the case study / source / resource booklet the paper's questions are about (read like a text booklet)
+          const b = bookletFor(e, booklets);
+          out.texts = b ? { ...b, acq: true, booklet: true } : null;
+          if (lit) out.lit = true;
         }
         return out;
       })
@@ -236,7 +242,7 @@ export class Library {
       // sections ("Text A"...) with their marks, and the whole content pages (writing tasks, criteria)
       out.lang = LANG_VERSION;
       out.sections = findSections(pages).map(({ text, ...s }) => ({ ...s, total: Number(text.match(/\bTotal\b[\s|:]*(\d{1,3})\b/i)?.[1]) || null, count: questionCount(text), removed: REMOVED.test(text) }));
-      const first = out.questions?.[0]?.regions[0]?.page;
+      const first = entry.booklet ? (pages.n > 1 ? 1 : 0) : out.questions?.[0]?.regions[0]?.page;
       out.content = contentRegions(pages, { fromPage: entry.meta.kind === "markscheme" ? 1 : first ?? 1 });
       out.count = questionCount(out.content.map((r) => pages.textIn(r.page, r.y0, r.y1)).join("\n"));
       if (entry.meta.kind !== "markscheme") out.lines = linesForWords(out.content.map((r) => pages.textIn(r.page, r.y0, r.y1)).join(" "), entry.meta.level);
@@ -311,9 +317,12 @@ export class Library {
       const ms = p.ms ? this.extracted(p.ms.slug)?.ms : null;
       const mcq = /^1A?$/.test(p.meta.paper || "") && x.questions.length >= 20 && x.questions.every((q) => !q.marks);
       for (const q of x.questions) {
+        // English A: a text to analyse (paper 1) or an essay question (paper 2), no marks printed; texts the IB
+        // removed from the published paper cannot be analysed
+        if (p.lit && /removed for copyright reasons/i.test(q.text) && q.text.replace(/removed for copyright reasons/gi, "").replace(/\s+/g, " ").length < 400) continue;
         const answer = ms ? (ms.cells?.[q.label] ? [{ ...ms.cells[q.label], cell: true }] : ms.rows?.[q.label] || []) : [];
         const id = `${p.slug}#${q.label}`;
-        const marks = q.marks ?? (mcq ? 1 : null);
+        const marks = q.marks ?? (mcq ? 1 : p.lit ? (p.meta.paper === "1" ? 20 : 30) : null);
         const tags = this.tagsOf(id, syllabus, q.text, marks, p.meta.level === "SL" ? slCodes : null);
         out.push({
           id,
@@ -327,6 +336,7 @@ export class Library {
           answerHeader: ms?.header && answer.length && !answer[0].cell ? ms.header : null,
           topics: tags.codes,
           share: tags.share,
+          ...(p.lit ? { lines: p.meta.paper === "1" ? 70 : 90 } : {}),
         });
       }
     }
@@ -370,6 +380,28 @@ export class Library {
     }
     return out;
   }
+}
+
+const BOOKLET_RANK = (e) => (/case study/i.test(e.title) ? 3 : e.meta.part === "texts" || /source|resource/i.test(e.title) ? 2 : 1);
+
+/**
+ * A paper's separate booklet: same session, paper number and language; zone and level the same, or not given on
+ * one of them ("paper 1 case study HLSL" serves the HL and the SL paper). A case study beats a pre-released statement.
+ */
+function bookletFor(paper, booklets) {
+  const m = paper.meta;
+  const same = (a, b) => (a && b ? (a === b ? 2 : 0) : 1);
+  let best = null;
+  let bestScore = 0;
+  for (const b of booklets) {
+    if (b.session !== paper.session || b.meta.language !== m.language || (b.meta.paper || "") !== (m.paper || "")) continue;
+    const tz = same(b.meta.tz, m.tz);
+    const lv = same(b.meta.level, m.level);
+    if (!tz || !lv) continue;
+    const score = BOOKLET_RANK(b) * 10 + tz * 3 + lv;
+    if (score > bestScore) [best, bestScore] = [b, score];
+  }
+  return best;
 }
 
 /** Distinct question numbers ("12." / "12 " at a line start) in a block of text. */
