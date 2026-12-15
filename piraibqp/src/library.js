@@ -6,6 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { buildModel, classifyQuestion, MODEL_VERSION } from "./classify.js";
 import { contentRegions, findSections, linesForWords } from "./extract/language.js";
+import { builtInGuide } from "./guides.js";
 import { findAnswers } from "./extract/markscheme.js";
 import { metaFromTitle, pairKey } from "./extract/meta.js";
 import { findQuestions } from "./extract/paper.js";
@@ -119,6 +120,12 @@ export class Library {
   // ---------- syllabus from the latest English subject guide
   /** maxYear: the newest exam session we have papers for (a guide for exams not yet sat is skipped). */
   async syllabus(subject, { refresh = false, maxYear = 9999 } = {}) {
+    // a guide written out by hand (its PDF text cannot be read): nothing to download
+    const own = builtInGuide(subject.name);
+    if (own) {
+      const synced = 20261215; // changes only when the written-out list does (the saved question tags depend on it)
+      return { synced, modelV: MODEL_VERSION, guide: own.guide, year: own.year, themes: own.themes.map((t) => ({ ...t, subs: t.subs.map(({ text, ...s }) => s) })), model: buildModel(own.themes) };
+    }
     const file = sub("index", "syllabus", `${fileId(subject.slug)}.json`);
     const old = readJSON(file, null);
     // topic index: re-read monthly, or at once when the matching method changed (the model is rebuilt from the guide)

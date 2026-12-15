@@ -119,8 +119,8 @@ before the current syllabus) are used only for questions whose main topic is one
 reuse what was downloaded, and every build adds a few more years to what is on your computer.
 
 ### Subjects
-Topic lists are read from each subject's guide. They work for the current **Biology, Chemistry, Physics and
-Mathematics: analysis and approaches** guides; for other subjects the topic step is skipped and questions come from all
+Topic lists are read from each subject's guide. They work for the current **Biology, Chemistry, Physics,
+Mathematics: analysis and approaches** and **Business management** guides; for other subjects the topic step is skipped and questions come from all
 topics. Scanned papers without a text layer cannot be cut into questions and are left out.
 
 Each question is matched to subtopics part by part, weighted by marks: a question counts for your topics when its
@@ -168,7 +168,9 @@ papers are never deleted.
 - **Topics** (`src/syllabus.js`, `src/classify.js`): subtopic headings and their guide text are read from the guide PDF;
   each part of a question is matched to the subtopic whose guide wording (words and two-word phrases) it matches
   best, and the question as a whole counts as much as its parts (TF-IDF, deterministic, no AI).
-  Works for the current Biology, Chemistry, Physics and Maths guides; for guides it cannot read, the topic step is skipped.
+  Works for the current Biology, Chemistry, Physics and Maths guides. **Business management**'s guide PDF has unreadable
+  text (its fonts encode letters wrongly), so its units and subtopics are written out in `src/guides.js` from the
+  guide (first assessment 2024). For other guides it cannot read, the topic step is skipped.
 - **Composer** (`src/compose.js`): pdf-lib places the crops on A4 with captions, optional writing space, then the key and
   the sources page (with link annotations).
 

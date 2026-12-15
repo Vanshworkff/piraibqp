@@ -268,3 +268,16 @@ test("search: every year is used, spread out, and paying paper kinds come first"
   assert.equal(q.take((p) => p.slug === "p2015-1").length, 1);
   assert.equal(q.size, papers.length - 9);
 });
+
+test("built-in guide: Business management topics without downloading the guide", async () => {
+  const { builtInGuide } = await import("../src/guides.js");
+  const { buildModel, classifyQuestion } = await import("../src/classify.js");
+  const g = builtInGuide("Business Management");
+  assert.equal(g.themes.length, 5);
+  assert.equal(g.themes.flatMap((t) => t.subs).length, 37);
+  assert.ok(g.themes[1].subs.find((s) => s.code === "2.5").hl);
+  assert.equal(builtInGuide("Biology"), null);
+  const model = buildModel(g.themes);
+  assert.equal(classifyQuestion(model, "Calculate the break-even quantity and the margin of safety. [4]", [4]).codes[0], "5.5");
+  assert.equal(classifyQuestion(model, "Explain one advantage for WW of being a product-orientated business. [4]", [4]).codes[0], "4.1");
+});
