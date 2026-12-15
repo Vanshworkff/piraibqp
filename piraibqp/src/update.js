@@ -3,6 +3,9 @@
 //   - standalone installer  -> downloads the release's app archive, checks its SHA-256 against the
 //                              release's SHA256SUMS.txt, unpacks it next to app/ as app.new/; the launcher
 //                              swaps it in on the next start (the runtime/ folder is kept)
+//   - git checkout (cloned from GitHub and installed from there, e.g. `npm install -g ./piraibqp`)
+//                          -> fetches the release's tag from github.com and fast-forwards to it, then reinstalls
+//                              the dependencies (refuses when the checkout has local changes)
 //   - otherwise -> shows how to update. npm copies (piraibqp is no longer updated on npm) are told to switch
 //     to the installers from the GitHub releases.
 // Only github.com / its release download hosts are contacted; nothing runs from the download until the
@@ -84,9 +87,16 @@ export function snooze(version) {
   if (info) writeJSON(file, { ...info, declined: { version, at: Date.now() } });
 }
 
-/** How this copy was installed: "bundle" | "npm-global" | "npm-local" | "npx" | "other" */
+/** The git checkout this copy runs from (piraibqp/ inside a clone of the repository), or null. */
+export function checkoutRoot() {
+  const root = path.dirname(PKG_DIR);
+  return path.basename(PKG_DIR) === "piraibqp" && fs.existsSync(path.join(root, ".git")) ? root : null;
+}
+
+/** How this copy was installed: "bundle" | "git" | "npm-global" | "npm-local" | "npx" | "other" */
 export function installKind() {
   if (BUNDLE_DIR) return "bundle";
+  if (checkoutRoot()) return "git";
   if (/[\\/]_npx[\\/]/.test(PKG_DIR)) return "npx";
   if (/[\\/](lib[\\/]node_modules|npm[\\/]node_modules)[\\/]piraibqp$/.test(PKG_DIR)) return "npm-global";
   if (/[\\/]node_modules[\\/]piraibqp$/.test(PKG_DIR)) return "npm-local";
@@ -106,12 +116,25 @@ function writable(dir) {
 export function canSelfUpdate() {
   const kind = installKind();
   if (kind === "bundle") return writable(BUNDLE_DIR);
+  if (kind === "git") return checkoutClean(checkoutRoot());
   return false;
+}
+
+const git = (root, args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 180000 });
+
+/** git is installed, and the checkout has no local changes that an update could clash with. */
+function checkoutClean(root) {
+  try {
+    return git(root, ["status", "--porcelain", "--untracked-files=no"]).trim() === "";
+  } catch {
+    return false;
+  }
 }
 
 /** What the user should do by hand when the app cannot update itself. */
 export function manualHint(info) {
   const kind = installKind();
+  if (kind === "git") return `This copy runs from a git checkout (${checkoutRoot()}). Commit or stash your changes, then update it with:  git pull`;
   const get = `Download the installer for your system from https://github.com/${REPO}/releases`;
   if (kind === "npm-global" || kind === "npm-local" || kind === "npx")
     return `piraibqp is no longer updated on npm. ${get}; installed copies update themselves.${kind === "npx" ? "" : `\nThen remove the npm copy:  ${kind === "npm-global" && process.platform !== "win32" ? "sudo " : ""}npm uninstall${kind === "npm-global" ? " -g" : ""} piraibqp`}`;
@@ -164,11 +187,40 @@ export function installArchive(tgz, expected, version, bundleDir) {
   }
 }
 
+/**
+ * Git checkout: fetch the release tag v<version> from `remote` (GitHub by default; whatever "origin" is set to is
+ * not used) and fast-forward to it: local commits that the tag does not contain are never overwritten. Then reinstall
+ * the dependencies from the lockfile, without running install scripts.
+ */
+export function updateCheckout(root, version, { remote = `https://github.com/${REPO}.git`, install = true } = {}) {
+  if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error("unexpected version");
+  if (!checkoutClean(root)) throw new Error("this checkout has local changes (or git is missing): commit or stash them, then run  git pull");
+  const tag = `v${version}`;
+  git(root, ["fetch", "--no-tags", "--quiet", remote, `refs/tags/${tag}:refs/tags/${tag}`]);
+  git(root, ["merge", "--ff-only", "--quiet", tag]);
+  const pkgDir = path.join(root, "piraibqp");
+  if (readJSON(path.join(pkgDir, "package.json"), {}).version !== version) throw new Error(`the checkout is not at ${version} after the update`);
+  if (install) {
+    execFileSync(process.platform === "win32" ? "npm.cmd" : "npm", ["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error"], {
+      cwd: pkgDir,
+      stdio: "ignore",
+      shell: process.platform === "win32", // fixed arguments only
+      timeout: 600000,
+    });
+  }
+}
+
 /** Update this copy to info.version. Returns a message for the user. */
 export async function applyUpdate(info, onProgress) {
   const kind = installKind();
   if (kind === "bundle") {
     await updateBundle(info, onProgress);
+    return `Version ${info.version} is ready: it is used from the next start of piraibqp.`;
+  }
+  if (kind === "git") {
+    onProgress?.(0.2);
+    updateCheckout(checkoutRoot(), info.version);
+    onProgress?.(1);
     return `Version ${info.version} is ready: it is used from the next start of piraibqp.`;
   }
   throw new Error(manualHint(info));
